@@ -151,8 +151,8 @@ MemoryGuard __memory_guard;
 // CONSTANTS
 // =====================================================================
 const string REG_VERSION = "32.1";
-const string OS_NAME_DEFAULT = "ARSLANIUS 32";
-const string CODENAME_DEFAULT = "Aurora";
+const string OS_NAME_DEFAULT = "ARSLANIUS";
+const string CODENAME_DEFAULT = "Blackcomb";
 const string EXPECTED_SYSTEM_HASH = "57a98c0544492de7afb6aaa83cfa058c6b445e7c4c24127b13d2cfac748e1150";
 const string_view EXPECTED_ADMIN_HASH = "8f84f2200431dc8458256e74fbd76a8030e4ac684855c599ba31714b7a8adc05";
 const string_view EXPECTED_VERIFY_HASH = "dc5beab642b6740e4b141eb72a1ae60864761e439356ee6e4fb6c3eb6e35fd7a";
@@ -184,9 +184,10 @@ string CurrentPath;
 string userHome;
 string osName = OS_NAME_DEFAULT;
 string currentBuild = CURRENT_BUILD;
-// string codename = CODENAME_DEFAULT;
-string codename = "";
+string codename = CODENAME_DEFAULT;
+// string codename = "";
 string REG_VERSION_FOUND = "0";
+string lastStopCode;
 string systemColor = "0e";
 string adminColor = "4f";
 string userColor = "1f";
@@ -222,6 +223,7 @@ bool SuccessAuth = 0;
 bool recoveryRequest = 0;
 bool EnableAnonymousLogin = 1;
 bool arslogonInitializated = 0;
+bool dontdisplaylastusername = 0;
 atomic<bool> isTrustedInsActive = 0;
 atomic<bool> isNetMonitorActive = 0;
 atomic<bool> isSysPulseActive = 0;
@@ -244,6 +246,7 @@ static bool sam_loaded = false;
 HANDLE hSessionThread = NULL;
 HANDLE hOriginalBuffer = NULL;
 HANDLE hSasBuffer = NULL;
+HANDLE hSession0Buffer = NULL;
 HANDLE g_hAntiHackThread = NULL;
 
 enum PrivilegeType {
@@ -288,12 +291,15 @@ void bootMenu();
 void normalBoot();
 void safeModeBoot();
 void AutoRepair();
+void INITSESSION0();
+void WriteToSession0(const string& text);
 void recoveryEnv();
 void diagnosticMode(int mode);
 void startupRepair();
 void restoreMenu();
 void imageRecovery();
 void memoryDiag();
+void ResumeRing3();
 void logonScreen();
 void check_all();
 void applyColor();
@@ -383,9 +389,8 @@ int getrand(int min, int max) {
 	return dist(gen);
 }
 
-
 string getUptime() {
-	if (kernelStartTime == 0) return "[ ERROR ] For some unknown reason, the kernel was not initialized.";
+	if (kernelStartTime == 0) return "[ ERROR ] For some unknown reason, the kernel wasn't initialized.";
 	DWORD64 now = GetTickCount64();
 	DWORD64 elapsed = savedUptime + (now - kernelStartTime);
 	DWORD64 seconds = elapsed / 1000;
@@ -471,17 +476,15 @@ void writeLog(string_view message, string_view importance) {
 }
 
 string readFile(const string& path) {
-	ifstream f(path);
+	ifstream f(path, ios::binary);
 	if (!f.is_open()) return "";
-	stringstream ss;
-	ss << f.rdbuf();
-	return ss.str();
+	return string((istreambuf_iterator<char>(f)), istreambuf_iterator<char>());
 }
 
 void writeFile(const string& path, string_view content) {
-	ofstream f(path);
+	ofstream f(path, ios::binary);
 	if (f.is_open()) {
-		f << content;
+		f.write(content.data(), content.size());
 		f.close();
 	}
 }
@@ -862,7 +865,7 @@ void executeLine(string_view line) {
 				FileWriteName = file_name;
 			}
 			else {
-				cout << "ERROR: The file/path name cannot be empty or contain \"Settings And System Files\" or \"Users\"" << endl;
+				cout << "ERROR: The file/path name can't be empty or contain \"Settings And System Files\" or \"Users\"" << endl;
 				throw ScriptEnd{};
 			}
 			if (file_name.find(':') != string::npos || file_name.find("..") != string::npos) {
@@ -899,7 +902,7 @@ void executeLine(string_view line) {
 			string file_name = trim(args.substr(eq_pos + 1));
 			string filecontent;
 			if (file_name.empty() || file_name.find("Users") != string::npos) {
-				cout << "ERROR: The file/path name cannot be empty or contain \"Users\"" << endl;
+				cout << "ERROR: The file/path name can't be empty or contain \"Users\"" << endl;
 				throw ScriptEnd{};
 			}
 			file_name = rootPath + "\\" + file_name;
@@ -925,7 +928,7 @@ void executeLine(string_view line) {
 				FileWriteName = file_name;
 			}
 			else {
-				cout << "ERROR: The file/path name cannot be empty or contain \"Settings And System Files\" or \"Users\"" << endl;
+				cout << "ERROR: The file/path name can't be empty or contain \"Settings And System Files\" or \"Users\"" << endl;
 				throw ScriptEnd{};
 			}
 			if (file_name.find(':') != string::npos || file_name.find("..") != string::npos) {
@@ -1282,6 +1285,46 @@ void setColor(string_view colorCode) {
 	FillConsoleOutputAttribute(hConsole, (WORD)color, cells, home, &written);
 }
 
+void INITSESSION0() {
+	hSession0Buffer = CreateConsoleScreenBuffer(
+		GENERIC_READ | GENERIC_WRITE,
+		0, NULL,
+		CONSOLE_TEXTMODE_BUFFER,
+		NULL
+	);
+	CONSOLE_SCREEN_BUFFER_INFO csbi;
+	GetConsoleScreenBufferInfo(hSession0Buffer, &csbi);
+	DWORD written;
+	COORD home = { 0, 0 };
+	DWORD cells = csbi.dwSize.X * csbi.dwSize.Y;
+	FillConsoleOutputCharacterA(hSession0Buffer, ' ', cells, home, &written);
+	FillConsoleOutputAttribute(hSession0Buffer, 0x0E, cells, home, &written);
+	SetConsoleCursorPosition(hSession0Buffer, home);
+	SetConsoleTextAttribute(hSession0Buffer, 0x0E);
+}
+
+void WriteToSession0(const string& text) {
+	if (!hSession0Buffer) return;
+
+	CONSOLE_SCREEN_BUFFER_INFO csbi;
+	GetConsoleScreenBufferInfo(hSession0Buffer, &csbi);
+
+	if (csbi.dwCursorPosition.Y >= csbi.dwSize.Y - 1) {
+		SMALL_RECT scrollRect = { 0, 1, (SHORT)(csbi.dwSize.X - 1), (SHORT)(csbi.dwSize.Y - 1) };
+		CHAR_INFO fill;
+		fill.Char.AsciiChar = ' ';
+		fill.Attributes = csbi.wAttributes;
+		COORD dest = { 0, 0 };
+		ScrollConsoleScreenBufferA(hSession0Buffer, &scrollRect, NULL, dest, &fill);
+		csbi.dwCursorPosition.Y = csbi.dwSize.Y - 1;
+		SetConsoleCursorPosition(hSession0Buffer, csbi.dwCursorPosition);
+	}
+
+	DWORD written;
+	WriteConsoleA(hSession0Buffer, text.c_str(), (DWORD)text.length(), &written, NULL);
+	WriteConsoleA(hSession0Buffer, "\r\n", 2, &written, NULL);
+}
+
 void loadBCD() {
 	bcdPath = configRoot + "\\BCD";
 	if (!fileExists(bcdPath)) return;
@@ -1337,6 +1380,20 @@ void print_slow(string_view text, int delay) {
 	}
 	cout << endl;
 	timeEndPeriod(1);
+}
+
+bool isProtectedPath(const fs::path& target) {
+	fs::path protectedDir = fs::weakly_canonical(fs::path(rootPath) / "Settings And System Files");
+	fs::path targetPath = fs::weakly_canonical(target);
+
+	auto relInside = fs::relative(targetPath, protectedDir);
+	bool isInsideOrSelf = (targetPath == protectedDir) ||
+		(!relInside.empty() && relInside != "." && relInside.begin()->native() != L"..");
+
+	auto relParent = fs::relative(protectedDir, targetPath);
+	bool isParentOfProtected = (!relParent.empty() && relParent != "." && relParent.begin()->native() != L"..");
+
+	return isInsideOrSelf || isParentOfProtected;
 }
 
 DWORD LSASS(string_view action, string* out, const string& user, string_view additional) {
@@ -1496,11 +1553,14 @@ DWORD WINAPI svchost(LPVOID param) {
 			}
 
 			if (name == "SysPulse") {
-				if (getrand(0, 120) == 26) writeLog("BarOS SERVICE\\SYSPULSE: System Health OK", "INFO");
+				if (getrand(0, 120) == 26) {
+					WriteToSession0("SysPulse: HEALTH_OK");
+					writeLog("BarOS SERVICE\\SysPulse: System Health OK", "INFO");
+				}
 				const size_t MAX_LOG_SIZE_SYS = 10240;
 				if (fs::exists(logPath) && fs::file_size(logPath) > MAX_LOG_SIZE_SYS) {
 					fs::remove(logPath);
-					writeLog("BarOS SERVICE\\SYSPULSE: LOG_CLEARED", "INFO");
+					writeLog("BarOS SERVICE\\SysPulse: LOG_CLEARED", "INFO");
 				}
 				Sleep(5000);
 			}
@@ -1508,9 +1568,11 @@ DWORD WINAPI svchost(LPVOID param) {
 				if (getrand(0, 120) == 26) {
 					int rc = system("ping -n 1 google.com >nul 2>&1");
 					if (rc != 0) {
+						WriteToSession0("NetMonitor: NET_OFFLINE");
 						writeLog("BarOS SERVICE\\NetMonitor: OFFLINE", "INFO");
 					}
 					else {
+						WriteToSession0("NetMonitor: NET_ONLINE");
 						writeLog("BarOS SERVICE\\NetMonitor: ONLINE", "INFO");
 					}
 				}
@@ -1523,12 +1585,14 @@ DWORD WINAPI svchost(LPVOID param) {
 				if (!fileExists(bcdPath)) ins_err = 1;
 
 				if (ins_err) {
+					WriteToSession0("TrustedInstaller: INTEGRITY_VIOLATION");
 					writeLog("BarOS SERVICE\\TrustedInstaller: Integrity violation detected!", "CRITICAL");
 					if (!fileExists(SAMPath)) {
 						string recovery;
 						DWORD res = LSASS("readSAM", &recovery, "", "");
 						if (res == SUCCESS_SAM && !recovery.empty()) {
 							LSASS("writeSAM", nullptr, "", recovery);
+							WriteToSession0("TrustedInstaller: SAM_RESTORED");
 							writeLog("BarOS SERVICE\\TrustedInstaller: SAM has been restored with all data!", "INFO");
 						}
 						else {
@@ -1564,6 +1628,7 @@ DWORD WINAPI svchost(LPVOID param) {
 						ss << "ENABLE_AUTORUN=1" << endl;
 						writeFile(Path, ss.str());
 					}
+					WriteToSession0("TrustedInstaller: AUTO_REPAIR_OK");
 					writeLog("BarOS SERVICE\\TrustedInstaller: AUTO_REPAIR_SUCCESS", "INFO");
 				}
 				Sleep(5000);
@@ -1576,30 +1641,33 @@ DWORD WINAPI svchost(LPVOID param) {
 				static int fail_count = 0;
 				if (!IsMemoryAvailable()) {
 					fail_count++;
+					WriteToSession0("MemoryGuard: LOW_MEM " + to_string(fail_count) + "/5");
 					writeLog("BarOS SERVICE\\MemoryGuard: LOW_MEMORY (" + to_string(fail_count) + "/5)", "CRITICAL");
 					if (fail_count >= 5) {
+						WriteToSession0("MemoryGuard: CRIT_MEM_SHUTDOWN");
 						writeLog("BarOS SERVICE\\MemoryGuard: Critical memory failure, shutting down.", "CRITICAL");
 						setMyStatus(0);
 						EmShut(name);
 						return 0;
 					}
 				}
-				else {
-					fail_count = 0;
-				}
+				else fail_count = 0;
 				Sleep(5000);
 			}
 			else if (name == "LSASSSecurityChecker") {
+				auto trigx = [&]() {
+					WriteToSession0("LSASC: ANTIHACK_OFF -> ESHUT");
+					writeLog("BarOS SERVICE\\LSASSSecurityChecker: Process memory protection is disabled! Emergency shutdown!", "CRITICAL");
+					setMyStatus(0);
+					EmShut(name);
+					};
 				if (g_hAntiHackThread != nullptr && WaitForSingleObject(g_hAntiHackThread, 0) == WAIT_OBJECT_0) {
-					writeLog("BarOS SERVICE\\LSASSSecurityChecker: AntiHack thread terminated! BSOD.", "CRITICAL");
-					bsod("6");
+					trigx();
 				}
 				if (!g_antiHackAlive) {
 					Sleep(1500);
 					if (!g_antiHackAlive) {
-						writeLog("BarOS SERVICE\\LSASSSecurityChecker: Process memory protection is disabled! Emergency shutdown!", "CRITICAL");
-						setMyStatus(0);
-						EmShut(name);
+						trigx();
 					}
 				}
 				g_antiHackAlive = 0;
@@ -1670,20 +1738,20 @@ DWORD WINAPI SessionThread(LPVOID) {
 			interfaceScreen();
 		}
 		else {
-			BarOSkrnl("resume");
+			ResumeRing3();
 			if (acpiRequest != 0) return 0;
 			interfaceScreen();
 		}
 	}
 	catch (const SessionEnd&) {}
 	catch (const exception& e) {
-		cout << "CRITICAL ERROR: Unfortunately, your session was interrupted due to an error; work cannot continue, and unsaved data will be lost." << endl;
+		cout << "CRITICAL ERROR: Unfortunately, your session was interrupted due to an error; work can't continue, and unsaved data will be lost." << endl;
 		cout << "The cause of the error is exception " << e.what() << endl;
 		writeLog("Unexpected session termination with exception " + string(e.what()), "CRITICAL");
 		pause();
 	}
 	catch (...) {
-		cout << "CRITICAL ERROR: Unfortunately, your session was interrupted due to an error; work cannot continue, and unsaved data will be lost." << endl;
+		cout << "CRITICAL ERROR: Unfortunately, your session was interrupted due to an error; work can't continue, and unsaved data will be lost." << endl;
 		writeLog("Unexpected session termination", "CRITICAL");
 		pause();
 	}
@@ -1703,6 +1771,7 @@ void SMSS() {
 	Sleep(200);
 	clearScreen();
 	setColor("60");
+	INITSESSION0();
 	Sleep(120);
 	setColor("0f");
 	arsinit("main");
@@ -1723,18 +1792,18 @@ void SMSS() {
 		writeLog("SMSS: End of session " + to_string(threadSMSSid), "INFO");
 		threadSMSSid = NULL;
 
-		if (acpiRequest == 1 || acpiRequest == 2) {
+		if (acpiRequest != 0) {
 			DisableServices();
-			shutdownScreen();
-			return;
-		}
-		if (acpiRequest == 5) {
-			DisableServices();
-			recoveryEnv();
-		}
-		if (acpiRequest == 19) {
-			DisableServices();
-			bsod("19");
+			if (acpiRequest == 1 || acpiRequest == 2) {
+				shutdownScreen();
+				return;
+			}
+			if (acpiRequest == 5) {
+				bsod(lastStopCode);
+			}
+			if (acpiRequest == 19) {
+				bsod("19");
+			}
 		}
 		oldSMSSid = threadSMSSid;
 	}
@@ -2470,6 +2539,17 @@ void loadRegistry() {
 			else if (key == "ADMIN_COLOR") adminColor = value;
 			else if (key == "USER_COLOR") userColor = value;
 			else if (key == "REG_VERSION") REG_VERSION_FOUND = value;
+			else if (key == "HIDE_USERNAMES") {
+				if (value == "false" || value == "0") {
+					dontdisplaylastusername = false;
+				}
+				else if (value == "true" || value >= "1") {
+					dontdisplaylastusername = true;
+				}
+				else {
+					dontdisplaylastusername = dontdisplaylastusername;
+				}
+			}
 			else if (key == "SETUP") {
 				if (value == "false" || value == "0") {
 					setup = false;
@@ -2531,10 +2611,10 @@ void Manual() {
 	cout << "[ COMMANDS ]" << endl;
 	cout << "  System: help, lock, alias, wu, anonymous, auth, update-install, hibernate, rebootemer or arslogon -emergency reboot, cls, ver, confeditor, whoami, reboot, shutdown, lockmenu [ctrl alt shift]" << endl;
 	cout << "  Files: ls, cd, cat, ren, mkdir, touch, edit, cp, mv, rm" << endl;
-	cout << "  Admin: adduser, text_to_sha256, deluser, passwd, as-var, regedit, bcdedit, bcdboot, sc, reset" << endl;
+	cout << "  Admin: adduser, text_to_sha256, switchtosession0, deluser, passwd, as-var, regedit, bcdedit, bcdboot, sc, reset" << endl;
 	cout << "  Network: ping, netstat, ipconfig, tracert, nslookup, arp, route" << endl;
 	cout << "  Recovery: backup, backup-restore, restore-point, restore, sfc, events" << endl;
-	cout << "  Fun: bsod, Notepad, as-interpreter, old.calculator, calc, wait_mode, echo, game.bsodrunner" << endl;
+	cout << "  Fun: bsod, Notepad, as-interpreter, godmode, old.calculator, calc, wait_mode, echo, game.bsodrunner" << endl;
 	cout << endl;
 	cout << "[ RECOVERY ENVIRONMENT ]" << endl;
 	cout << "  1 [Startup Repair] - recreates all files" << endl;
@@ -2587,17 +2667,31 @@ void ensureDirectories() {
 	fs::create_directories(programsRoot);
 }
 
+double ParseRegVersion(string_view s) {
+	string clean;
+	bool hasDot = false;
+	for (unsigned char c : s) {
+		if (isdigit(c)) {
+			clean += c;
+		}
+		else if (c == '.' && !hasDot) {
+			clean += c;
+			hasDot = true;
+		}
+	}
+	if (clean.empty() || clean == ".") return 0.0;
+	return strtod(clean.c_str(), nullptr);
+}
+
+bool IsRegVersionNewer(string_view found, string_view expected) {
+	return ParseRegVersion(found) > ParseRegVersion(expected);
+}
+
 // =====================================================================
 // BSOD SCREENS
 // =====================================================================
 
-void bsod_reboot() {
-	if (threadSMSSid != NULL) {
-		acpiRequest = 5;
-		throw SessionEnd{ 5 };
-	}
-	else recoveryEnv();
-}
+void bsod_reboot() { recoveryEnv(); }
 
 void RestoreSAM() {
 	if (!sam_cache.empty()) LSASS("writeSAM", nullptr, "", sam_cache);
@@ -2605,6 +2699,11 @@ void RestoreSAM() {
 }
 
 void bsod(string_view code) {
+	lastStopCode = code;
+	if (threadSMSSid != NULL) {
+		acpiRequest = 5;
+		throw SessionEnd{ 5 };
+	}
 	clearScreen();
 	thread soundThread([]() { Beep(750, 1710); });
 	soundThread.detach();
@@ -2622,6 +2721,7 @@ void bsod(string_view code) {
 		print_slow("If this is the first time you've seen this error, restart the system.", 2);
 		cout << endl;
 		print_slow("For support, visit: https://github.com/Armsoup/ARSLANIUS_C-Plus_Plus/issues", 2);
+		BarOSkrnl("dump");
 		pause();
 		bsod_reboot();
 	}
@@ -2637,6 +2737,7 @@ void bsod(string_view code) {
 		print_slow("If this is the first time you've seen this error, restart the system.", 2);
 		cout << endl;
 		print_slow("For support, visit: https://github.com/Armsoup/ARSLANIUS_C-Plus_Plus/issues", 2);
+		BarOSkrnl("dump");
 		pause();
 		bsod_reboot();
 	}
@@ -2655,6 +2756,7 @@ void bsod(string_view code) {
 		print_slow("If this is the first time you've seen this error, restart the system.", 2);
 		cout << endl;
 		print_slow("For support, visit: https://github.com/Armsoup/ARSLANIUS_C-Plus_Plus/issues", 2);
+		BarOSkrnl("dump");
 		pause();
 		bsod_reboot();
 	}
@@ -2665,6 +2767,14 @@ void bsod(string_view code) {
 		print_slow("*** File: \\Settings And System Files\\REG.cfg", 2);
 		cout << endl;
 		print_slow("REGISTRY_VERSION_MISMATCH - The version specified in the REG.cfg file is incorrect.", 2);
+		cout << endl;
+		if (IsRegVersionNewer(REG_VERSION_FOUND, REG_VERSION)) {
+			print_slow("Whoa! Slow down, time traveler! We're not on Copper 9 in 3071 yet.", 2);
+		}
+		else {
+			print_slow("Are you running this on a potato from 1993? Update your REG.cfg to continue!", 2);
+		}
+		cout << endl;
 		print_slow("Please update(7) it to continue working.", 2);
 		cout << endl;
 		print_slow("Technical information:", 2);
@@ -2674,6 +2784,7 @@ void bsod(string_view code) {
 		print_slow("If this is the first time you've seen this error, restart the system.", 2);
 		cout << endl;
 		print_slow("For support, visit: https://github.com/Armsoup/ARSLANIUS_C-Plus_Plus/issues", 2);
+		BarOSkrnl("dump");
 		pause();
 		bsod_reboot();
 	}
@@ -2689,6 +2800,7 @@ void bsod(string_view code) {
 		print_slow("If this is the first time you've seen this error, restart the system.", 2);
 		cout << endl;
 		print_slow("For support, visit: https://github.com/Armsoup/ARSLANIUS_C-Plus_Plus/issues", 2);
+		BarOSkrnl("dump");
 		pause();
 		bsod_reboot();
 	}
@@ -2709,6 +2821,7 @@ void bsod(string_view code) {
 		print_slow("If you call a support specialist, tell him this information so that he can laugh.", 2);
 		cout << endl;
 		print_slow("For support, visit: https://github.com/Armsoup/ARSLANIUS_C-Plus_Plus/issues", 2);
+		BarOSkrnl("dump");
 		pause();
 		bsod_reboot();
 	}
@@ -2727,6 +2840,7 @@ void bsod(string_view code) {
 		print_slow("If this is the first time you've seen this error, restart the system.", 2);
 		cout << endl;
 		print_slow("For support, visit: https://github.com/Armsoup/ARSLANIUS_C-Plus_Plus/issues", 2);
+		BarOSkrnl("dump");
 		Sleep(2000);
 		exit(0);
 	}
@@ -2748,6 +2862,7 @@ void bsod(string_view code) {
 		print_slow("If this is the first time you've seen this error, restart the system.", 2);
 		cout << endl;
 		print_slow("For support, visit: https://github.com/Armsoup/ARSLANIUS_C-Plus_Plus/issues", 2);
+		BarOSkrnl("dump");
 		pause();
 		bsod_reboot();
 	}
@@ -2767,6 +2882,7 @@ void bsod(string_view code) {
 		print_slow("If this is the first time you've seen this error, restart the system.", 2);
 		cout << endl;
 		print_slow("For support, visit: https://github.com/Armsoup/ARSLANIUS_C-Plus_Plus/issues", 2);
+		BarOSkrnl("dump");
 		pause();
 		bsod_reboot();
 	}
@@ -2787,6 +2903,7 @@ void bsod(string_view code) {
 		print_slow("If this is the first time you've seen this error, restart the system.", 2);
 		cout << endl;
 		print_slow("For support, visit: https://github.com/Armsoup/ARSLANIUS_C-Plus_Plus/issues", 2);
+		BarOSkrnl("dump");
 		pause();
 		bsod_reboot();
 	}
@@ -2807,6 +2924,7 @@ void bsod(string_view code) {
 		print_slow("If this is the first time you've seen this error, restart the system.", 2);
 		cout << endl;
 		print_slow("For support, visit: https://github.com/Armsoup/ARSLANIUS_C-Plus_Plus/issues", 2);
+		BarOSkrnl("dump");
 		pause();
 		bsod_reboot();
 	}
@@ -2827,6 +2945,7 @@ void bsod(string_view code) {
 		print_slow("If this is the first time you've seen this error, restart the system.", 2);
 		cout << endl;
 		print_slow("For support, visit: https://github.com/Armsoup/ARSLANIUS_C-Plus_Plus/issues", 2);
+		BarOSkrnl("dump");
 		pause();
 		bsod_reboot();
 	}
@@ -2847,6 +2966,7 @@ void bsod(string_view code) {
 		print_slow("If this is the first time you've seen this error, restart the system.", 2);
 		cout << endl;
 		print_slow("For support, visit: https://github.com/Armsoup/ARSLANIUS_C-Plus_Plus/issues", 2);
+		BarOSkrnl("dump");
 		pause();
 		bsod_reboot();
 	}
@@ -2867,6 +2987,7 @@ void bsod(string_view code) {
 		print_slow("If this is the first time you've seen this error, restart the system.", 2);
 		cout << endl;
 		print_slow("For support, visit: https://github.com/Armsoup/ARSLANIUS_C-Plus_Plus/issues", 2);
+		BarOSkrnl("dump");
 		pause();
 		bsod_reboot();
 	}
@@ -2882,6 +3003,7 @@ void bsod(string_view code) {
 		print_slow("If this is the first time you've seen this error, restart the system.", 2);
 		cout << endl;
 		print_slow("For support, visit: https://github.com/Armsoup/ARSLANIUS_C-Plus_Plus/issues", 2);
+		BarOSkrnl("dump");
 		pause();
 		bsod_reboot();
 	}
@@ -2897,6 +3019,7 @@ void bsod(string_view code) {
 		print_slow("If this is the first time you've seen this error, restart the system.", 2);
 		cout << endl;
 		print_slow("For support, visit: https://github.com/Armsoup/ARSLANIUS_C-Plus_Plus/issues", 2);
+		BarOSkrnl("dump");
 		pause();
 		bsod_reboot();
 	}
@@ -2912,6 +3035,7 @@ void bsod(string_view code) {
 		print_slow("If this is the first time you've seen this error, restart the system.", 2);
 		cout << endl;
 		print_slow("For support, visit: https://github.com/Armsoup/ARSLANIUS_C-Plus_Plus/issues", 2);
+		BarOSkrnl("dump");
 		pause();
 		bsod_reboot();
 	}
@@ -2930,6 +3054,7 @@ void bsod(string_view code) {
 		print_slow("If this is the first time you've seen this error, restart the system.", 2);
 		cout << endl;
 		print_slow("For support, visit: https://github.com/Armsoup/ARSLANIUS_C-Plus_Plus/issues", 2);
+		BarOSkrnl("dump");
 		pause();
 		bsod_reboot();
 	}
@@ -2948,6 +3073,7 @@ void bsod(string_view code) {
 		print_slow("If this is the first time you've seen this error, restart the system.", 2);
 		cout << endl;
 		print_slow("For support, visit: https://github.com/Armsoup/ARSLANIUS_C-Plus_Plus/issues", 2);
+		BarOSkrnl("dump");
 		pause();
 		RestoreSAM();
 	}
@@ -2963,6 +3089,7 @@ void bsod(string_view code) {
 		print_slow("If this is the first time you've seen this error, restart the system.", 2);
 		cout << endl;
 		print_slow("For support, visit: https://github.com/Armsoup/ARSLANIUS_C-Plus_Plus/issues", 2);
+		BarOSkrnl("dump");
 		pause();
 		bsod_reboot();
 	}
@@ -2980,15 +3107,17 @@ void bsod(string_view code) {
 		print_slow("*** Next time try 'help' instead. Or don't. I'm not your mom.", 2);
 		cout << endl;
 		print_slow("For support, visit: https://github.com/Armsoup/ARSLANIUS_C-Plus_Plus/issues", 2);
+		BarOSkrnl("dump");
 		pause();
 		bsod_reboot();
 	}
 	else {
+		lastStopCode = "1225";
 		setColor("08");
-		print_slow("*** STOP: 0x00001225a [0x00000220, 0x00000002, 0x00000000a, 0x00000000]", 2);
+		print_slow("*** STOP: 0x00001225a [0x0010010, 0x00100000, 0x10111001, 0x00000000a]", 2);
 		cout << endl;
 		print_slow("UNKNOWN_ERROR - Something went wrong and ARSLANIUS crashed,", 2);
-		print_slow("perhaps the bsod environment variable was not defined due to a serious problem,", 2);
+		print_slow("perhaps the bsod environment variable wasn't defined due to a serious problem,", 2);
 		print_slow("replace the main ARSLANIUS file with the original one.", 2);
 		cout << endl;
 		print_slow("Technical information:", 2);
@@ -3000,6 +3129,7 @@ void bsod(string_view code) {
 		print_slow("*** Version Kernel: " + VersionBarOSkrnl, 2);
 		cout << endl;
 		print_slow("For support, visit: https://github.com/Armsoup/ARSLANIUS_C-Plus_Plus/issues", 2);
+		BarOSkrnl("dump");
 		pause();
 		exit(1);
 	}
@@ -3164,12 +3294,7 @@ void bootMenu() {
 
 			switch (choice) {
 			case 'y': {
-				requestFromResume = 1;
-				rec = 0;
-				diagnostic = 0;
-				recoveryRequest = 0;
-				earlycons = 0;
-				SMSS();
+				BarOSkrnl("resume");
 				break;
 			}
 			}
@@ -3425,8 +3550,8 @@ void AutoRepair() {
 			}
 		}
 		else {
-			writeLog("Automatic repair could not find the problem.", "INFO");
-			cout << "Automatic repair could not determine the cause of the error; the computer may have been started incorrectly." << endl;
+			writeLog("Automatic repair couldn't find the problem.", "INFO");
+			cout << "Automatic repair couldn't determine the cause of the error; the computer may have been started incorrectly." << endl;
 			cout << "Try restarting it." << endl;
 			cout << " [1] Restart the computer" << endl;
 			cout << " [2] Additional options" << endl;
@@ -3640,6 +3765,63 @@ void memoryDiag() {
 // LOGON SCREEN
 // =====================================================================
 
+static void startRR3L() {
+	requestFromResume = 1;
+	rec = 0;
+	diagnostic = 0;
+	recoveryRequest = 0;
+	earlycons = 0;
+	SMSS();
+}
+
+void ResumeRing3() {
+	string p_in;
+	if (currentUser == "BarOS AUTHORITY\\LogonAuthorityUser" || currentUser == "BarOS\\KERNEL" || currentUser == "KERNEL") {
+		fs::remove(configRoot + "\\hibernate.sys");
+		requestFromResume = 0;
+		logonScreen();
+		return;
+	}
+
+	if (currentUser == "BarOS SERVICE\\TrustedInstaller" ||
+		currentUser == "BarOS SERVICE\\SysPulse" ||
+		currentUser == "BarOS SERVICE\\NetMonitor") {
+		fs::remove(configRoot + "\\hibernate.sys");
+		LSASS("CreateTokenNoPass", nullptr, currentUser, "");
+		interfaceScreen();
+	}
+	if (currentUser == "BarOS AUTHORITY\\SYSTEM") currentUser = "SYSTEM";
+	setColor("5b");
+	while (true) {
+		clearScreen();
+		p_in.clear();
+		if (LSASS("CheckPassNoLog", nullptr, currentUser, "") == SUCCESS_CHECK_PASSWORD) {
+			arslogon("authorization", currentUser, "");
+			break;
+		}
+		cout << "Enter password for " << currentUser << ": ";
+		// Hide password input
+		char ch;
+		while ((ch = _getch()) != '\r') {
+			if (ch == '\b') {
+				if (!p_in.empty()) {
+					p_in.pop_back();
+					cout << "\b \b";
+				}
+			}
+			else {
+				p_in += ch;
+				cout << '*';
+			}
+		}
+		cout << endl;
+		requestFromResume = 1;
+		arslogon("authorization", currentUser, p_in);
+		if (!requestFromResume) break;
+	}
+	return;
+}
+
 void logonScreen() {
 	string u_in, p_in;
 	while (true) {
@@ -3650,7 +3832,7 @@ void logonScreen() {
 			stringstream ss;
 			ss << "LOGOUT_TIMEOUT=60" << endl;
 			ss << "USER_DEFAULT_HOME=" << endl;
-			ss << "COLOR=" << color_user << endl;
+			ss << "COLOR=" << endl;
 			ss << "ENABLE_AUTORUN=1" << endl;
 			writeFile(Path, ss.str());
 		}
@@ -3659,32 +3841,42 @@ void logonScreen() {
 		SetCurrentDirectoryA(HomeDefault.c_str());
 		acpiRequest = 0;
 		vector<string> users;
-		users.push_back("Shutdown");
-		users.push_back("Reboot");
-		users.push_back("Rebootemer");
+		int selected = 3;
+		if (!dontdisplaylastusername) {
+			users.push_back("Shutdown");
+			users.push_back("Reboot");
+			users.push_back("Rebootemer");
 
-		if (fileExists(SAMPath)) {
-			string kernel;
-			LSASS("readSAM", &kernel, "", "");
-			istringstream iss(kernel);
-			string line;
-			while (getline(iss, line)) {
-				line = trim(line);
-				if (line.empty()) continue;
-				size_t eqPos = line.find('=');
-				if (eqPos != string::npos) {
-					string username = trim(line.substr(0, eqPos));
-					if (!username.empty() && username != "SYSTEM" && username != "SYSTEM ADMINISTRATOR") {
-						users.push_back(username);
+			if (fileExists(SAMPath)) {
+				string kernel;
+				LSASS("readSAM", &kernel, "", "");
+				istringstream iss(kernel);
+				string line;
+				while (getline(iss, line)) {
+					line = trim(line);
+					if (line.empty()) continue;
+					size_t eqPos = line.find('=');
+					if (eqPos != string::npos) {
+						string username = trim(line.substr(0, eqPos));
+						if (!username.empty() && username != "SYSTEM" && username != "SYSTEM ADMINISTRATOR") {
+							users.push_back(username);
+						}
 					}
 				}
+				users.insert(users.begin(), "SYSTEM ADMINISTRATOR");
+				users.insert(users.begin(), "SYSTEM");
 			}
-			users.insert(users.begin(), "SYSTEM ADMINISTRATOR");
-			users.insert(users.begin(), "SYSTEM");
+
+			if (selected >= (int)users.size()) selected = 0;
+		}
+		else {
+			users.push_back("Shutdown");
+			users.push_back("Reboot");
+			users.push_back("Rebootemer");
+			users.push_back("OtherUser");
+			selected = 0;
 		}
 
-		int selected = 3;
-		if (selected >= (int)users.size()) selected = 0;
 		clearScreen();
 		setColor("5b");
 		SuccessAuth = 0;
@@ -3712,6 +3904,9 @@ void logonScreen() {
 			}
 			else if (users[i] == "SYSTEM ADMINISTRATOR") {
 				cout << "SYSTEM ADMINISTRATOR (Administrator)" << endl;
+			}
+			else if (users[i] == "OtherUser") {
+				cout << "Other User" << endl;
 			}
 			else {
 				cout << users[i] << endl;
@@ -3784,6 +3979,17 @@ void logonScreen() {
 					return;
 				}
 
+				COORD promptCoord;
+				promptCoord.X = 0;
+				promptCoord.Y = listStartY + (int)users.size() + 4;
+				SetConsoleCursorPosition(hConsole, promptCoord);
+
+				if (u_in == "OtherUser") {
+					cout << "Username: ";
+					getline(cin, u_in);
+					u_in = trim(u_in);
+				}
+
 				failFile = sysServices + "\\fail_" + u_in + ".cnt";
 				if (fileExists(failFile)) {
 					ifstream f(failFile);
@@ -3795,10 +4001,6 @@ void logonScreen() {
 					return;
 				}
 
-				COORD promptCoord;
-				promptCoord.X = 0;
-				promptCoord.Y = listStartY + (int)users.size() + 4;
-				SetConsoleCursorPosition(hConsole, promptCoord);
 				if (LSASS("CheckPassNoLog", nullptr, u_in, "") == SUCCESS_CHECK_PASSWORD) {
 					p_in = "";
 					arslogon("authorization", u_in, p_in);
@@ -3855,7 +4057,7 @@ void arslogon(string_view authority, const string& username, string_view passwor
 		}
 		return;
 	}
-	else if (authority == "authorization") {
+	else if (authority == "authorization" || authority == "specialauthorization") {
 		string p_in(password);
 		loginAttempts = 0;
 		if (fileExists(failFile)) {
@@ -3903,14 +4105,23 @@ void arslogon(string_view authority, const string& username, string_view passwor
 				bsod("18");
 			}
 		}
+		if (authority == "specialauthorization" && IsSystem() && GetSID() != "S-7-0-8") {
+			resCheck = SUCCESS_CHECK_PASSWORD;
+		}
 
 		if (resCheck == SUCCESS_CHECK_PASSWORD) {
 			// Success
-			if (LSASS("CreateToken", nullptr, username, p_in) == ERROR_ACCESS_DENIED_TOKEN) {
+			auto trigerrtok = [&]() {
 				cout << "Critical error while creating a token! Login isn't possible." << endl;
-				writeLog("arslogon: The token was not created; further login isn't possible.", "AUDIT");
+				writeLog("arslogon: The token wasn't created; further login isn't possible.", "AUDIT");
 				pause();
 				return;
+				};
+			if (authority == "specialauthorization" && IsSystem() && GetSID() != "S-7-0-8") {
+				if (LSASS("CreateTokenNoPass", nullptr, username, p_in) == ERROR_ACCESS_DENIED_TOKEN) trigerrtok();
+			}
+			else {
+				if (LSASS("CreateToken", nullptr, username, p_in) == ERROR_ACCESS_DENIED_TOKEN) trigerrtok();
 			}
 			if (!requestFromResume) {
 				fs::remove(failFile);
@@ -4105,8 +4316,12 @@ void arslogon(string_view authority, const string& username, string_view passwor
 		if (hSasBuffer && hSasBuffer != INVALID_HANDLE_VALUE) {
 			CloseHandle(hSasBuffer);
 		}
+		if (hSession0Buffer && hSession0Buffer != INVALID_HANDLE_VALUE) {
+			CloseHandle(hSession0Buffer);
+		}
 		hSasBuffer = NULL;
 		hOriginalBuffer = NULL;
+		hSession0Buffer = NULL;
 		arslogonInitializated = 0;
 		sam_cache.clear();
 		sam_loaded = 0;
@@ -4483,14 +4698,14 @@ void core(const string& cmd) {
 	if (parts.empty()) return;
 
 	if (NotDefined() || GetSID() == "S-7-0-8") {
-		currentUser = "BarOS INDETERMINATE/ANONYMOUS";
+		currentUser = "BarOS INDETERMINATE\\ANONYMOUS";
 		bool allowed = false;
 		vector<string> aCmds = { "cls", "reboot", "shutdown", "auth" };
 		for (const string& c : aCmds) {
 			if (trim(cmd) == c) { allowed = true; break; }
 		}
 		if (!allowed) {
-			cout << "[ SECURITY ] You do not have permission to execute any commands other than reboot, shutdown, auth, and cls." << endl;
+			cout << "[ SECURITY ] You don't have permission to execute any commands other than reboot, shutdown, auth, and cls." << endl;
 			return;
 		}
 	}
@@ -4580,7 +4795,7 @@ void core(const string& cmd) {
 			if (ex_c == c) { allowed = true; break; }
 		}
 		if (!allowed) {
-			cout << "[ SECURITY ] Guest cannot use this command." << endl;
+			cout << "[ SECURITY ] Guest can't use this command." << endl;
 			return;
 		}
 	}
@@ -4592,7 +4807,7 @@ void core(const string& cmd) {
 			if (ex_c == c) { restricted = true; break; }
 		}
 		if (restricted) {
-			cout << "[ SECURITY ] You cannot log out of your account." << endl;
+			cout << "[ SECURITY ] You can't log out of your account." << endl;
 			return;
 		}
 	}
@@ -4667,7 +4882,7 @@ void core(const string& cmd) {
 			if (ex_c == c) { restricted = true; break; }
 		}
 		if (restricted) {
-			cout << "[ SECURITY ] ArsStore, game.bsodrunner, and notepad do not launch with administrator privileges." << endl;
+			cout << "[ SECURITY ] ArsStore, game.bsodrunner, and notepad don't launch with administrator privileges." << endl;
 			return;
 		}
 	}
@@ -4675,7 +4890,7 @@ void core(const string& cmd) {
 	if (IsUser()) {
 		bool restricted = false;
 		vector<string> userCmds = { "sc", "msg-all", "as-var", "broadcast", "alert", "text_to_sha256", "guest-toggle",
-									"adduser", "deluser", "sfc", "events", "edit", "bcdboot", "bcdedit",
+									"adduser", "deluser", "sfc", "events", "switchtosession0", "edit", "bcdboot", "bcdedit",
 									"regedit", "ipconfig", "arp", "route", "netstat", "nslookup", "tracert",
 									"bsod", "reset", "rm", "report", "reboot_to_recovery" };
 		for (const string& c : userCmds) {
@@ -4691,7 +4906,7 @@ void core(const string& cmd) {
 	if (ex_c == "help" || ex_c == "?") {
 		cout << "Apps: Notepad, old.calculator, Calc, taskmgr, confeditor, license, edit, install, regedit, ArsStore, sysinfo, game.bsodrunner" << endl;
 		cout << "System: Help, Lock, wu, update-install, lockmenu, anonymous, auth, hibernate, sudo, cls, Shutdown, ver, whoami, alias, reboot, clean, events, restore-point, restore, echo, passwd, backup, backup-restore, ls, wait_mode, cd, cat, ren, mkdir, touch, cp, rebootemer or arslogon -emergency reboot, mv, autorun, as-interpreter" << endl;
-		cout << "Admin: adduser, deluser, alert, sc, Guest, text_to_sha256, report, reset, reboot_to_recovery, as-var, bsod, rm, netstat, ipconfig, tracert, nslookup, arp, route, bcdboot, bcdedit" << endl;
+		cout << "Admin: adduser, deluser, alert, sc, Guest, switchtosession0, godmode, text_to_sha256, report, reset, reboot_to_recovery, as-var, bsod, rm, netstat, ipconfig, tracert, nslookup, arp, route, bcdboot, bcdedit" << endl;
 	}
 	else if (ex_c == "cls") interfaceScreen();
 	else if (ex_c == "ver") cout << getOSName() << " [Build " << currentBuild << "]" << endl;
@@ -4824,7 +5039,7 @@ void core(const string& cmd) {
 							cout << "Starting the " << name << " service..." << endl;
 							SERVICES(name);
 							Sleep(200);
-							if (!*ServActive) cout << "[ WARN ] Service did not start in time." << endl;
+							if (!*ServActive) cout << "[ WARN ] Service didn't start in time." << endl;
 						}
 						else {
 							cout << "Stopping the " << name << " service..." << endl;
@@ -4840,7 +5055,7 @@ void core(const string& cmd) {
 						cout << "Starting the " << name << " service..." << endl;
 						SERVICES(name);
 						Sleep(200);
-						if (!*ServActive) cout << "[ WARN ] Service did not start in time." << endl;
+						if (!*ServActive) cout << "[ WARN ] Service didn't start in time." << endl;
 						pause();
 					}
 				}
@@ -4913,7 +5128,7 @@ void core(const string& cmd) {
 		getline(cin, m_to);
 		m_to = trim(m_to);
 		if (m_to.empty()) {
-			cout << "[ ERROR ] Username cannot be empty." << endl;
+			cout << "[ ERROR ] Username can't be empty." << endl;
 			return;
 		}
 		string hkernel;
@@ -4925,7 +5140,7 @@ void core(const string& cmd) {
 		cout << "Message: ";
 		getline(cin, m_text);
 		if (m_text.empty()) {
-			cout << "[ ERROR ] Message cannot be empty." << endl;
+			cout << "[ ERROR ] Message can't be empty." << endl;
 			return;
 		}
 		string destPath;
@@ -4950,7 +5165,7 @@ void core(const string& cmd) {
 		cout << "Global Message: ";
 		getline(cin, msgText);
 		if (msgText.empty()) {
-			cout << "[ ERROR ] Message cannot be empty." << endl;
+			cout << "[ ERROR ] Message can't be empty." << endl;
 			return;
 		}
 		string mailEntry = "[" + getCurrentDateTime() + "] " + "[GLOBAL] From " + currentUser + ": " + msgText + "\n\n";
@@ -4970,7 +5185,7 @@ void core(const string& cmd) {
 		cout << "Alert Message: ";
 		getline(cin, alertText);
 		if (alertText.empty()) {
-			cout << "[ ERROR ] Alert Message cannot be empty." << endl;
+			cout << "[ ERROR ] Alert Message can't be empty." << endl;
 			return;
 		}
 		for (const auto& entry : fs::directory_iterator(usersRoot)) {
@@ -4990,7 +5205,7 @@ void core(const string& cmd) {
 		getline(cin, text);
 		text = trim(text);
 		if (text.empty()) {
-			cout << "[ ERROR ] Text cannot be empty." << endl;
+			cout << "[ ERROR ] Text can't be empty." << endl;
 			return;
 		}
 		string output = calculateHash(text);
@@ -5069,6 +5284,9 @@ void core(const string& cmd) {
 		string filename = userHome + "\\USER_DATA\\aliases.cfg";
 		if (!fileExists(filename)) writeFile(filename, "");
 		string aliases = readFile(filename);
+		cout << "Your aliases:" << endl;
+		cout << aliases << endl;
+		cout << endl;
 		cout << "Do you want to remove or add an alias?" << endl;
 		cout << "D/A: ";
 		char choice = _getch();
@@ -5080,7 +5298,7 @@ void core(const string& cmd) {
 			getline(cin, target);
 			target = trim(target);
 			if (target.empty()) {
-				cout << "[ ERROR ] Alias name cannot be empty." << endl;
+				cout << "[ ERROR ] Alias name can't be empty." << endl;
 				return;
 			}
 			istringstream iss(aliases);
@@ -5107,11 +5325,11 @@ void core(const string& cmd) {
 			getline(cin, usercommand);
 			usercommand = trim(usercommand);
 			if (usercommand.empty()) {
-				cout << "[ ERROR ] your command cannot be empty." << endl;
+				cout << "[ ERROR ] your command can't be empty." << endl;
 				return;
 			}
 			if (aliases.find(usercommand + "=") != string::npos) {
-				cout << "Your command must not overlap with existing ones." << endl;
+				cout << "Your command mustn't overlap with existing ones." << endl;
 				return;
 			}
 			string command;
@@ -5119,7 +5337,7 @@ void core(const string& cmd) {
 			getline(cin, command);
 			command = trim(command);
 			if (command.empty()) {
-				cout << "[ ERROR ] Command cannot be empty." << endl;
+				cout << "[ ERROR ] Command can't be empty." << endl;
 				return;
 			}
 			appendFile(filename, usercommand + "=" + command + "\n");
@@ -5160,7 +5378,7 @@ void core(const string& cmd) {
 		getline(cin, zipName);
 		zipName = trim(zipName);
 		if (zipName.empty()) {
-			cout << "[ ERROR ] Archive name cannot be empty." << endl;
+			cout << "[ ERROR ] Archive name can't be empty." << endl;
 			return;
 		}
 		string zipPath = zipName + ".zip";
@@ -5181,16 +5399,23 @@ void core(const string& cmd) {
 		if (fs::exists(zipPath)) fs::remove(zipPath);
 		mz_zip_archive zip = {};
 		mz_zip_writer_init_file(&zip, zipPath.c_str(), 0);
-		for (const auto& entry : fs::directory_iterator(fs::current_path())) {
+		fs::path root = fs::current_path();
+		for (const auto& entry : fs::recursive_directory_iterator(root)) {
 			if (entry.is_regular_file()) {
-				string name = entry.path().filename().string();
-				if (name != zipPath && name != "ARSLANIUS.exe") {
-					cout << "[ PACK ] Adding: " << name << endl;
-					string content = readFile(entry.path().string());
-					mz_zip_writer_add_mem(&zip, name.c_str(), content.c_str(), content.size(), level);
+				string relPath = fs::relative(entry.path(), root).generic_string();
+				string filename = entry.path().filename().string();
+				if (relPath != zipPath && filename != "ARSLANIUS.exe") {
+					cout << "[ PACK ] Adding: " << relPath << endl;
+					mz_zip_writer_add_file(&zip, relPath.c_str(), entry.path().string().c_str(), nullptr, 0, level);
 				}
 			}
+			else if (entry.is_directory()) {
+				string relPath = fs::relative(entry.path(), root).generic_string() + "/";
+				cout << "[ PACK ] Adding folder: " << relPath << endl;
+				mz_zip_writer_add_mem(&zip, relPath.c_str(), nullptr, 0, level);
+			}
 		}
+
 		mz_zip_writer_finalize_archive(&zip);
 		mz_zip_writer_end(&zip);
 		writeLog("ARCHIVE_CREATED: " + zipPath, "INFO");
@@ -5215,13 +5440,21 @@ void core(const string& cmd) {
 		for (int i = 0; i < numFiles; i++) {
 			mz_zip_archive_file_stat fileStat;
 			if (mz_zip_reader_file_stat(&zip, i, &fileStat)) {
-				string fileName = fileStat.m_filename;
-				cout << "[ EXTRACT ] Writing: " << fileName << endl;
+				fs::path outPath = fileStat.m_filename;
+				if (mz_zip_reader_is_file_a_directory(&zip, i)) {
+					cout << "[ EXTRACT ] Creating folder: " << outPath.generic_string() << endl;
+					fs::create_directories(outPath);
+					continue;
+				}
+				if (outPath.has_parent_path()) {
+					fs::create_directories(outPath.parent_path());
+				}
+				cout << "[ EXTRACT ] Writing: " << outPath.generic_string() << endl;
 				size_t uncompSize;
 				void* data = mz_zip_reader_extract_to_heap(&zip, i, &uncompSize, 0);
 				if (data) {
 					string content((char*)data, uncompSize);
-					writeFile(fileName, content);
+					writeFile(outPath.string(), content);
 					mz_free(data);
 				}
 			}
@@ -5249,6 +5482,90 @@ void core(const string& cmd) {
 			else if (choice == '2') installapp("2");
 			else if (choice == '3') installapp("3");
 			else if (choice == '4') break;
+		}
+	}
+	else if (ex_c == "godmode") {
+		if (GetSID() != "S-7-0-9") {
+			cout << "This command is available only to BarOS AUTHORITY\\SYSTEM." << endl;
+			return;
+		}
+		while (true) {
+			cout << endl;
+			cout << " 1. All BSoD codes" << endl;
+			cout << " 2. Change your SID" << endl;
+			cout << " 3. Change your privilege" << endl;
+			cout << " 4. Log in as any user without a password" << endl;
+			cout << " 5. Exit" << endl;
+			cout << "Select an action: ";
+			char choice = _getch();
+			cout << choice << endl;
+			if (choice == '1') {
+				cout << "  0. 0x00000001a" << endl;
+				for (int i = 1; i <= 19; ++i) {
+					cout << "  " << i << ". 0x000000" << (i < 10 ? "0" : "") << i << endl;
+				}
+				cout << "  666. MANUAL_CRASH" << endl;
+				cout << "  DIED. CRITICAL_PROCESS_DIED" << endl;
+				cout << "  UNKNOWN. UNKNOWN_ERROR" << endl;
+				cout << "Select an action (0-19, DIED or UNKNOWN): ";
+				string bsod_code;
+				getline(cin, bsod_code);
+				if (bsod_code == "0") bsod("1a");
+				if (bsod_code == "3") REG_VERSION_FOUND = "666";
+				if (bsod_code == "17") load_error("17");
+				bsod(bsod_code);
+			}
+			else if (choice == '2') {
+				string newSID;
+				cout << " Enter new SID: ";
+				getline(cin, newSID);
+				newSID = trim(newSID);
+				if (newSID.empty()) return;
+				Token.sid = newSID;
+				return;
+			}
+			else if (choice == '3') {
+				int newPriv = PRIV_SYSTEM;
+				cout << "All privileges:" << endl;
+				cout << "  0. Exit" << endl;
+				cout << "  1. NONE" << endl;
+				cout << "  2. NETWORK SERVICE" << endl;
+				cout << "  3. LOCAL SERVICE" << endl;
+				cout << "  4. GUEST" << endl;
+				cout << "  5. USER" << endl;
+				cout << "  6. ADMIN" << endl;
+				cout << "  7. SYSTEM" << endl;
+				cout << " Select a privilege: ";
+				char ich = _getch();
+				cout << ich << endl;
+				if (ich == '0') return;
+				if (ich < 1 || ich > 7) {
+					cout << "Choose a number from 1 to 7." << endl;
+					return;
+				}
+				newPriv = ich - '1';
+				if (newPriv == 0) Token.privilege = PRIV_NONE;
+				if (newPriv == 1) Token.privilege = PRIV_NETWORKSERVICE;
+				if (newPriv == 2) Token.privilege = PRIV_LOCALSERVICE;
+				if (newPriv == 3) Token.privilege = PRIV_GUEST;
+				if (newPriv == 4) Token.privilege = PRIV_USER;
+				if (newPriv == 5) Token.privilege = PRIV_ADMIN;
+				if (newPriv == 6) Token.privilege = PRIV_SYSTEM;
+				return;
+			}
+			else if (choice == '4') {
+				clearScreen();
+				string u_in;
+				cout << "Username: ";
+				getline(cin, u_in);
+				if (u_in.empty()) return;
+				cout << endl;
+				clearScreen();
+				arslogon("specialauthorization", u_in, ":)");
+				interfaceScreen();
+				return;
+			}
+			else if (choice == '5') break;
 		}
 	}
 	else if (ex_c == "guest-toggle") {
@@ -5408,7 +5725,7 @@ void core(const string& cmd) {
 		autorunCmd = trim(autorunCmd);
 		if (autorunCmd.empty()) {
 			PlaySoundA("SystemHand", NULL, SND_ALIAS | SND_ASYNC);
-			cout << "[ ERROR ] Command cannot be empty." << endl;
+			cout << "[ ERROR ] Command can't be empty." << endl;
 			return;
 		}
 		writeFile(userHome + "\\autorun.txt", autorunCmd);
@@ -5426,6 +5743,11 @@ void core(const string& cmd) {
 		folderName = trim(folderName);
 		if (IsGuest() && (folderName.find("..") != string::npos || folderName.find(":") != string::npos)) {
 			cout << "'..' and ':' are forbidden for guests" << endl;
+			return;
+		}
+		if (isProtectedPath(folderName) && GetSID() != "S-7-0-18") {
+			PlaySoundA("SystemHand", NULL, SND_ALIAS | SND_ASYNC);
+			cout << "[ ERROR ] Access denied: 'Settings And System Files' is protected." << endl;
 			return;
 		}
 		if (fs::create_directory(folderName)) {
@@ -5486,6 +5808,11 @@ void core(const string& cmd) {
 			cout << "'..' and ':' are forbidden for guests" << endl;
 			return;
 		}
+		if (isProtectedPath(touchFile) && GetSID() != "S-7-0-18") {
+			PlaySoundA("SystemHand", NULL, SND_ALIAS | SND_ASYNC);
+			cout << "[ ERROR ] Access denied: 'Settings And System Files' is protected." << endl;
+			return;
+		}
 		if (fileExists(touchFile)) {
 			cout << "[ ERROR ] File exists. Overwrite? (Y/N): ";
 			char c = _getch();
@@ -5505,6 +5832,11 @@ void core(const string& cmd) {
 		cout << "Destination file: ";
 		getline(cin, dst);
 		dst = trim(dst);
+		if ((isProtectedPath(src) || isProtectedPath(dst)) && GetSID() != "S-7-0-18") {
+			PlaySoundA("SystemHand", NULL, SND_ALIAS | SND_ASYNC);
+			cout << "[ ERROR ] Access denied: 'Settings And System Files' is protected." << endl;
+			return;
+		}
 		try {
 			if (fs::copy_file(src, dst)) {
 				cout << "[ OK ] Copied." << endl;
@@ -5527,6 +5859,11 @@ void core(const string& cmd) {
 		cout << "Destination file: ";
 		getline(cin, dst);
 		dst = trim(dst);
+		if ((isProtectedPath(src) || isProtectedPath(dst)) && GetSID() != "S-7-0-18") {
+			PlaySoundA("SystemHand", NULL, SND_ALIAS | SND_ASYNC);
+			cout << "[ ERROR ] Access denied: 'Settings And System Files' is protected." << endl;
+			return;
+		}
 		if (MoveFileA(src.c_str(), dst.c_str())) {
 			cout << "[ OK ] Moved." << endl;
 		}
@@ -5541,15 +5878,37 @@ void core(const string& cmd) {
 			return;
 		}
 		string targetFile;
-		cout << "File to delete: ";
+		cout << "File or directory to delete: ";
 		getline(cin, targetFile);
 		targetFile = trim(targetFile);
 		if (IsGuest() && (targetFile.find("..") != string::npos || targetFile.find(":") != string::npos)) {
 			cout << "'..' and ':' are forbidden for guests" << endl;
 			return;
 		}
-		if (fs::remove(targetFile)) {
-			cout << "[ OK ] Deleted." << endl;
+
+		if (isProtectedPath(targetFile) && GetSID() != "S-7-0-18") {
+			PlaySoundA("SystemHand", NULL, SND_ALIAS | SND_ASYNC);
+			cout << "[ ERROR ] Access denied: 'Settings And System Files' is protected." << endl;
+			return;
+		}
+
+		if (fs::is_regular_file(targetFile)) {
+			if (fs::remove(targetFile)) {
+				cout << "[ OK ] Deleted." << endl;
+			}
+			else {
+				PlaySoundA("SystemHand", NULL, SND_ALIAS | SND_ASYNC);
+				cout << "[ ERROR ] Delete failed." << endl;
+			}
+		}
+		else if (fs::is_directory(targetFile)) {
+			if (fs::remove_all(targetFile)) {
+				cout << "[ OK ] Deleted." << endl;
+			}
+			else {
+				PlaySoundA("SystemHand", NULL, SND_ALIAS | SND_ASYNC);
+				cout << "[ ERROR ] Delete failed." << endl;
+			}
 		}
 		else {
 			PlaySoundA("SystemHand", NULL, SND_ALIAS | SND_ASYNC);
@@ -5564,6 +5923,11 @@ void core(const string& cmd) {
 		cout << "New name: ";
 		getline(cin, newName);
 		newName = trim(newName);
+		if (isProtectedPath(oldName) && GetSID() != "S-7-0-18") {
+			PlaySoundA("SystemHand", NULL, SND_ALIAS | SND_ASYNC);
+			cout << "[ ERROR ] Access denied: 'Settings And System Files' is protected." << endl;
+			return;
+		}
 		if (rename(oldName.c_str(), newName.c_str()) == 0) {
 			cout << "[ OK ] Renamed." << endl;
 		}
@@ -5648,6 +6012,19 @@ void core(const string& cmd) {
 		config << "ENABLE_AUTORUN=" << autorun << endl;
 		writeFile(ConfigPath, config.str());
 		cout << "[ DONE ] user config updated." << endl;
+	}
+	else if (ex_c == "switchtosession0") {
+		if (!hSession0Buffer || hSession0Buffer == INVALID_HANDLE_VALUE) {
+			cout << "CRITICAL ERROR: This command is currently unavailable." << endl;
+			return;
+		}
+		cout << "You are given 1 minute to view the message." << endl;
+		pause();
+		SetConsoleActiveScreenBuffer(hSession0Buffer);
+		Sleep(60000);
+		SetConsoleActiveScreenBuffer(hOriginalBuffer);
+		cout << endl;
+		return;
 	}
 	else if (ex_c == "game.bsodrunner") BSOD_Runner();
 	else if (ex_c == "reset") {
@@ -5807,7 +6184,7 @@ void core(const string& cmd) {
 		cout << endl;
 
 		if (new1 != new2) {
-			cout << "Passwords do not match." << endl;
+			cout << "Passwords don't match." << endl;
 			return;
 		}
 
@@ -6106,7 +6483,7 @@ void core(const string& cmd) {
 		getline(cin, exp);
 		exp = trim(exp);
 		if (exp.empty()) {
-			cout << "ERROR: expression cannot be empty." << endl;
+			cout << "ERROR: expression can't be empty." << endl;
 			return;
 		}
 		double result = evaluateWithVars(exp, pos);
@@ -6321,7 +6698,7 @@ void BarOSkrnl(string_view Kernel_mode) {
 				}
 			}
 		}
-		VersionBarOSkrnl = "25.0";
+		VersionBarOSkrnl = "26.0";
 		char buffer[MAX_PATH];
 		GetModuleFileNameA(NULL, buffer, MAX_PATH);
 		string_view exePath(buffer);
@@ -6563,7 +6940,6 @@ void BarOSkrnl(string_view Kernel_mode) {
 					}
 
 					cout << "[ DRIVER ] " << fd.cFileName << "..." << endl;
-					int res = 0;
 					try {
 						int result = init(&g_api);
 
@@ -6582,11 +6958,12 @@ void BarOSkrnl(string_view Kernel_mode) {
 							FreeLibrary(hMod);
 							failed++;
 						}
-						res = result;
 					}
 					catch (...) {
-						cout << "[ CRTICAL ERROR ] FAILED (Init returned: " << res << ")" << endl;
 						FreeLibrary(hMod);
+						int x = getrand(0, 10);
+						if (x < 5) bsod("16");
+						else bsod("");
 					}
 				}
 			} while (FindNextFileA(hFind, &fd));
@@ -6610,6 +6987,45 @@ void BarOSkrnl(string_view Kernel_mode) {
 		cout << "ERROR: CRITICAL ACPI ERROR" << endl;
 		pause();
 		bsod("16");
+	}
+	if (Kernel_mode == "dump") {
+		string date = getCurrentDateTime();
+		for (auto& c : date) if (c == ' ' || c == ':') c = '_';
+		string dumpPath = configRoot + "\\Minidump" + "\\ARSLANIUS_" + date + ".dmp";
+		fs::create_directories(configRoot + "\\Minidump");
+		stringstream ss;
+		int num = Token.privilege;
+		string priv;
+		string bsodcode;
+		if (num == 0) priv = "ANONYMOUS";
+		else if (num == 1) priv = "NETWORK SERVICE";
+		else if (num == 2) priv = "LOCAL SERVICE";
+		else if (num == 3) priv = "GUEST";
+		else if (num == 4) priv = "USER";
+		else if (num == 5) priv = "ADMINISTRATOR";
+		else if (num == 6) priv = "SYSTEM";
+		if (lastStopCode == "1225") bsodcode = "0x00001225a";
+		else if (lastStopCode == "DIED") bsodcode = "CRITICAL_PROCESS_DIED";
+		else if (lastStopCode == "666") bsodcode = "MANUAL_CRASH";
+		else if (lastStopCode == "1a") bsodcode = "0x00000001a";
+		else if (atoi(lastStopCode.c_str()) >= 10) bsodcode = "0x000000" + lastStopCode;
+		else bsodcode = "0x0000000" + lastStopCode;
+		ss << "======================================================================================================================" << endl;
+		ss << "                                                   ARSLANIUS KERNEL CRASH DUMP" << endl;
+		ss << "======================================================================================================================" << endl;
+		ss << "Stop Code   : " << bsodcode << endl;
+		ss << "Build       : " << currentBuild << endl;
+		ss << "Uptime      : " << getUptime() << endl;
+		ss << "Kernel      : BarOSkrnl " << VersionBarOSkrnl << endl;
+		ss << "OS          : " << getOSName() << endl;
+		ss << "User        : " << currentUser << endl;
+		ss << "SID         : " << GetSID() << endl;
+		ss << "Privilege   : " << priv << endl;
+		ss << "Normal Boot : " << ((!rec && !earlycons && !safeMode && diagnostic == 0) ? "YES" : "NO") << endl;
+		ss << "Service     : " << (IsService() ? "YES" : "NO") << endl;
+		ss << "LSASS loaded: " << (sam_loaded ? "YES" : "NO") << endl;
+		writeFile(dumpPath, ss.str());
+		return;
 	}
 	if (Kernel_mode == "hibernate") {
 		string hiberPath = configRoot + "\\hibernate.sys";
@@ -6679,7 +7095,6 @@ void BarOSkrnl(string_view Kernel_mode) {
 		}
 		setColor("0f");
 		clearScreen();
-		string p_in;
 
 		const string resumeFrames[] = {
 		 "|          ...|",
@@ -6715,49 +7130,7 @@ void BarOSkrnl(string_view Kernel_mode) {
 			cout << frame << flush;
 			Sleep(230);
 		}
-		if (currentUser == "BarOS AUTHORITY\\LogonAuthorityUser" || currentUser == "BarOS\\KERNEL" || currentUser == "KERNEL") {
-			fs::remove(configRoot + "\\hibernate.sys");
-			requestFromResume = 0;
-			logonScreen();
-			return;
-		}
-
-		if (currentUser == "BarOS SERVICE\\TrustedInstaller" ||
-			currentUser == "BarOS SERVICE\\SysPulse" ||
-			currentUser == "BarOS SERVICE\\NetMonitor") {
-			fs::remove(configRoot + "\\hibernate.sys");
-			LSASS("CreateTokenNoPass", nullptr, currentUser, "");
-			interfaceScreen();
-		}
-		if (currentUser == "BarOS AUTHORITY\\SYSTEM") currentUser = "SYSTEM";
-		setColor("5b");
-		while (true) {
-			clearScreen();
-			p_in.clear();
-			if (LSASS("CheckPassNoLog", nullptr, currentUser, "") == SUCCESS_CHECK_PASSWORD) {
-				arslogon("authorization", currentUser, "");
-				break;
-			}
-			cout << "Enter password for " << currentUser << ": ";
-			// Hide password input
-			char ch;
-			while ((ch = _getch()) != '\r') {
-				if (ch == '\b') {
-					if (!p_in.empty()) {
-						p_in.pop_back();
-						cout << "\b \b";
-					}
-				}
-				else {
-					p_in += ch;
-					cout << '*';
-				}
-			}
-			cout << endl;
-			requestFromResume = 1;
-			arslogon("authorization", currentUser, p_in);
-			if (!requestFromResume) break;
-		}
+		startRR3L();
 		return;
 	}
 	if (Kernel_mode == "EARLY_LAUNCH_CONSOLE") {
@@ -6795,24 +7168,26 @@ int main(int argc, char* argv[]) {
 	SetConsoleMode(hOut, dwMode | ENABLE_VIRTUAL_TERMINAL_PROCESSING);
 	ios_base::sync_with_stdio(false);
 
-	// string Title = getOSName() + " Beta 1";
-	SetConsoleTitleA(getOSName().c_str());
+	try {
+		string Title = getOSName() + " Beta 1";
+		SetConsoleTitleA(Title.c_str());
 
-	SetConsoleWidthOnly(120);
+		SetConsoleWidthOnly(120);
+		SetConsoleCP(1251);
+		SetConsoleOutputCP(1251);
+		thread(garbage_collector).detach();
+		BarOSkrnl("initPath");
+		for (int i = 1; i < argc; ++i) {
+			string arg = argv[i];
 
-	SetConsoleCP(1251);
-	SetConsoleOutputCP(1251);
-	thread(garbage_collector).detach();
-	BarOSkrnl("initPath");
-	for (int i = 1; i < argc; ++i) {
-		string arg = argv[i];
-
-		if (arg == "-earlyconsole") {
-			BarOSkrnl("EARLY_LAUNCH_CONSOLE");
+			if (arg == "-earlyconsole") {
+				BarOSkrnl("EARLY_LAUNCH_CONSOLE");
+			}
 		}
-	}
 
-	bootMenu();
+		bootMenu();
+	}
+	catch (...) { bsod(""); }
 
 	return 0;
 }

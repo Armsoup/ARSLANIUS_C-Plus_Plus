@@ -10,6 +10,10 @@ Starting from the original batch version, the project evolves into a standalone 
 
 The system runs directly from any folder and automatically initializes itself on first launch.
 
+# [**DOWNLOAD LATEST STABLE**](https://github.com/Armsoup/ARSLANIUS_C-Plus_Plus/releases/latest)
+
+# [**DOWNLOAD TESTING BUILD**](https://github.com/Armsoup/ARSLANIUS_C-Plus_Plus/releases/tag/C++OS-515)
+
 > **Starting with version ARSLANIUS 29 RC2, the compilation and building of .exe and .cpp files are performed in the "VisualStudio 2022 Community" environment.**
 
 * * *
@@ -76,9 +80,15 @@ but by the time ARSLANIUS 31 Beta 2 was released, the figure had reached 257.
 
 No service packs
 
-# Aurora (Stable)
+# Aurora (Latest Stable)
 
 • ARSLANIUS 32 Release - build 486
+
+No service packs
+
+# Blackcomb (Testing)
+
+• ARSLANIUS Beta 1 - build 515
 
 * * *
 
@@ -91,7 +101,7 @@ The ARSLANIUS Driver SDK allows anyone to extend the ARSLANIUS operating system 
 ### 1. Prerequisites
 
 - Microsoft Visual Studio 2022 or later (with C++ workload)
-- ARSLANIUS (build 257 or later)
+- ARSLANIUS (build 383 or later)
 
 ### 2. Get the SDK
 
@@ -573,6 +583,7 @@ ARSLANIUS supports full session hibernation:
 | 0x18 | RESUME_USER_NOT_FOUND | Hibernate user deleted |
 | 0x19 | SAM_DOES_NOT_MATCH_CACHE | SAM does not match the cache |
 | DIED | CRITICAL_PROCESS_DIED | Critical Process (ArsLogon, arsinit, SMSS or LSASS) "died" |
+| UNKNOWN | UNKNOWN_ERROR | An unknown error occurred; please try checking the dump file located at \Settings And System Files\Minidump |
 | 666 | MANUAL_CRASH | User typed `bsod` |
 
 * * *
