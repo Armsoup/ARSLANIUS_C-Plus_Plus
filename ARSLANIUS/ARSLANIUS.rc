@@ -40,12 +40,12 @@ BEGIN
         BEGIN
             VALUE "CompanyName", "Armsoup"
             VALUE "FileDescription", "OS Simulation ARSLANIUS"
-            VALUE "FileVersion", "32"
+            VALUE "FileVersion", "32.0.0.0"
             VALUE "InternalName", "ARSLANIUS.exe"
             VALUE "LegalCopyright", "Copyright (C) Armsoup 2026"
             VALUE "OriginalFilename", "ARSLANIUS.exe"
             VALUE "ProductName", "Aurora"
-            VALUE "ProductVersion", "32"
+            VALUE "ProductVersion", "32.0.0.0"
         END
     END
     BLOCK "VarFileInfo"

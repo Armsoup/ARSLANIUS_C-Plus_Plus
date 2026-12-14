@@ -224,6 +224,7 @@ bool recoveryRequest = 0;
 bool EnableAnonymousLogin = 1;
 bool arslogonInitializated = 0;
 bool dontdisplaylastusername = 0;
+bool skip_execution = 0;
 atomic<bool> isTrustedInsActive = 0;
 atomic<bool> isNetMonitorActive = 0;
 atomic<bool> isSysPulseActive = 0;
@@ -243,11 +244,13 @@ int cmdcalls = 0;
 
 static string sam_cache;
 static bool sam_loaded = false;
-HANDLE hSessionThread = NULL;
+HANDLE hSession1 = NULL;
 HANDLE hOriginalBuffer = NULL;
 HANDLE hSasBuffer = NULL;
 HANDLE hSession0Buffer = NULL;
 HANDLE g_hAntiHackThread = NULL;
+
+enum Key { UP = 1000, DOWN, LEFT, RIGHT, DEL, HOME, END };
 
 enum PrivilegeType {
 	PRIV_NONE = 0,
@@ -265,6 +268,8 @@ struct token {
 };
 
 static token Token;
+
+namespace fs = filesystem;
 
 // =====================================================================
 // FORWARD DECLARATIONS
@@ -331,6 +336,8 @@ bool DownloadFile(const string& url, const string& destPath);
 bool checkHash(string_view input, string_view expectedHash);
 bool fileExists(string_view path);
 bool dirExists(string_view path);
+bool isRestForGuest(string_view target);
+bool isProtectedPath(const fs::path& target);
 bool evaluateStringCondition(string_view expr);
 bool isWindowsTerminal();
 int getrand(int min, int max);
@@ -338,7 +345,6 @@ int ParseBuildNumber(string_view s);
 double evaluateWithVars(string_view expr, size_t& pos);
 DWORD LSASS(string_view action, string* out = nullptr, const string& user = "", string_view additional = "");
 vector<string> split(const string& s, char delimiter);
-namespace fs = filesystem;
 
 // =====================================================================
 // IMPLEMENTATION: UTILITY FUNCTIONS
@@ -469,9 +475,11 @@ string getCurrentDateTime() {
 void writeLog(string_view message, string_view importance) {
 	static mutex log_mutex;
 	lock_guard<mutex> lock(log_mutex);
-	ofstream log(logPath, ios::app);
+	ofstream log(logPath, ios::app | ios::binary);
 	if (log.is_open()) {
-		log << "[" << getCurrentDateTime() << "] " << importance << ": " << message << endl;
+		log << "[" << getCurrentDateTime() << "] " << importance << ": " << message << '\n';
+		log.flush();
+		log.close();
 	}
 }
 
@@ -490,9 +498,10 @@ void writeFile(const string& path, string_view content) {
 }
 
 void appendFile(const string& path, string_view content) {
-	ofstream f(path, ios::app);
+	ofstream f(path, ios::app | ios::binary);
 	if (f.is_open()) {
-		f << content;
+		f.write(content.data(), content.size());
+		f.close();
 	}
 }
 
@@ -980,8 +989,6 @@ void executeLine(string_view line) {
 	}
 }
 
-bool skip_execution = false;
-
 void runScript(const string& path) {
 	if (!fileExists(path)) {
 		cout << "[ ERROR ] Script file not found: " << path << endl;
@@ -1382,6 +1389,39 @@ void print_slow(string_view text, int delay) {
 	timeEndPeriod(1);
 }
 
+bool isRestForGuest(string_view target) {
+	if (!IsGuest()) return 0;
+	error_code ec;
+
+	auto y = fs::weakly_canonical(fs::path(CurrentPath) / fs::path(target), ec).wstring();
+	if (ec) return 1;
+
+	auto z = fs::weakly_canonical(fs::path(userHome), ec).wstring();
+	if (ec) return 1;
+
+	auto x = [](wstring& p) {
+		DWORD len = GetLongPathNameW(p.c_str(), nullptr, 0);
+		if (len > 0) {
+			wstring buf(len, L'\0');
+			if (GetLongPathNameW(p.c_str(), buf.data(), len) > 0) {
+				buf.pop_back();
+				p = move(buf);
+			}
+		}
+		if (!p.empty()) CharLowerBuffW(p.data(), static_cast<DWORD>(p.size()));
+		};
+
+	x(y);
+	x(z);
+
+	if (z.size() > 3 && z.back() == L'\\') z.pop_back();
+	if (y.size() < z.size()) return 1;
+	if (y.compare(0, z.size(), z) != 0) return 1;
+	if (y.size() > z.size() && y[z.size()] != L'\\') return 1;
+
+	return 0;
+}
+
 bool isProtectedPath(const fs::path& target) {
 	fs::path protectedDir = fs::weakly_canonical(fs::path(rootPath) / "Settings And System Files");
 	fs::path targetPath = fs::weakly_canonical(target);
@@ -1419,6 +1459,8 @@ DWORD LSASS(string_view action, string* out, const string& user, string_view add
 		string sam = readFile(SAMPath);
 		string cache;
 		LSASS("readSAM", &cache, "", "");
+		sam = trim(sam);
+		cache = trim(cache);
 		if (sam.empty()) return ERROR_SAM;
 		if (cache != sam) return ERROR_SAM;
 		return SUCCESS_SAM;
@@ -1529,7 +1571,7 @@ void EmShut(const string& name) {
 	cout << "EMERGENCY SHUTDOWN" << endl;
 	Sleep(1500);
 	writeLog("SERVICES: The " + name + " service has stopped.", "INFO");
-	TerminateThread(hSessionThread, 0);
+	TerminateThread(hSession1, 0);
 }
 
 DWORD WINAPI svchost(LPVOID param) {
@@ -1725,7 +1767,7 @@ struct SessionEnd {
 	int action;   // 0 = logout, 1 = shutdown, 2 = reboot, 5 = recovery
 };
 
-DWORD WINAPI SessionThread(LPVOID) {
+DWORD WINAPI Session1(LPVOID) {
 	try {
 		if (rec || earlycons || diagnostic != 0) {
 			if (acpiRequest != 0) return 0;
@@ -1777,8 +1819,8 @@ void SMSS() {
 	arsinit("main");
 	while (true) {
 		threadSMSSid = NULL;
-		hSessionThread = CreateThread(NULL, 0, SessionThread, NULL, 0, &threadSMSSid);
-		if (hSessionThread == NULL || oldSMSSid == threadSMSSid) {
+		hSession1 = CreateThread(NULL, 0, Session1, NULL, 0, &threadSMSSid);
+		if (hSession1 == NULL || oldSMSSid == threadSMSSid) {
 			clearScreen();
 			cout << "Critical error in the Session Manager subsystem! Further startup is impossible." << endl;
 			writeLog("SMSS: Critical error in the Session Manager subsystem!", "CRITICAL");
@@ -1787,8 +1829,8 @@ void SMSS() {
 			return;
 		}
 		writeLog("SMSS: Start of session " + to_string(threadSMSSid), "INFO");
-		WaitForSingleObject(hSessionThread, INFINITE);
-		CloseHandle(hSessionThread);
+		WaitForSingleObject(hSession1, INFINITE);
+		CloseHandle(hSession1);
 		writeLog("SMSS: End of session " + to_string(threadSMSSid), "INFO");
 		threadSMSSid = NULL;
 
@@ -1799,7 +1841,7 @@ void SMSS() {
 				return;
 			}
 			if (acpiRequest == 5) {
-				bsod(lastStopCode);
+				recoveryEnv();
 			}
 			if (acpiRequest == 19) {
 				bsod("19");
@@ -2118,6 +2160,23 @@ void BSOD_Runner() {
 	char TEMP = _getch();
 	applyColor();
 	return;
+}
+
+int readKey() {
+	int c = _getch();
+	if (c == 0 || c == 224) {
+		switch (_getch()) {
+		case 72: return UP;
+		case 80: return DOWN;
+		case 75: return LEFT;
+		case 77: return RIGHT;
+		case 83: return DEL;
+		case 71: return HOME;
+		case 79: return END;
+		}
+		return 0;
+	}
+	return c;
 }
 
 string CheckForUpdates() {
@@ -2609,8 +2668,8 @@ void Manual() {
 	cout << "  - Auto-boot in " << bootTimeout << " seconds" << endl;
 	cout << endl;
 	cout << "[ COMMANDS ]" << endl;
-	cout << "  System: help, lock, alias, wu, anonymous, auth, update-install, hibernate, rebootemer or arslogon -emergency reboot, cls, ver, confeditor, whoami, reboot, shutdown, lockmenu [ctrl alt shift]" << endl;
-	cout << "  Files: ls, cd, cat, ren, mkdir, touch, edit, cp, mv, rm" << endl;
+	cout << "  System: help, lock, alias, wu, anonymous, auth, update-install, hibernate, rebootemer or arslogon -emergency reboot, cls, ver, confeditor, whoami, reboot, shutdown, lockmenu [ctrl alt shift], hotreload [ctrl alt k]" << endl;
+	cout << "  Files: ls, cd, cat, ren, mkdir, touch, edit, cp, mv, rm, nano" << endl;
 	cout << "  Admin: adduser, text_to_sha256, switchtosession0, deluser, passwd, as-var, regedit, bcdedit, bcdboot, sc, reset" << endl;
 	cout << "  Network: ping, netstat, ipconfig, tracert, nslookup, arp, route" << endl;
 	cout << "  Recovery: backup, backup-restore, restore-point, restore, sfc, events" << endl;
@@ -2691,7 +2750,13 @@ bool IsRegVersionNewer(string_view found, string_view expected) {
 // BSOD SCREENS
 // =====================================================================
 
-void bsod_reboot() { recoveryEnv(); }
+void bsod_reboot() {
+	if (threadSMSSid != NULL) {
+		acpiRequest = 5;
+		throw SessionEnd{ 5 };
+	}
+	else recoveryEnv();
+}
 
 void RestoreSAM() {
 	if (!sam_cache.empty()) LSASS("writeSAM", nullptr, "", sam_cache);
@@ -2700,10 +2765,6 @@ void RestoreSAM() {
 
 void bsod(string_view code) {
 	lastStopCode = code;
-	if (threadSMSSid != NULL) {
-		acpiRequest = 5;
-		throw SessionEnd{ 5 };
-	}
 	clearScreen();
 	thread soundThread([]() { Beep(750, 1710); });
 	soundThread.detach();
@@ -3766,11 +3827,13 @@ void memoryDiag() {
 // =====================================================================
 
 static void startRR3L() {
+	g_samViolation = 0;
 	requestFromResume = 1;
 	rec = 0;
 	diagnostic = 0;
 	recoveryRequest = 0;
 	earlycons = 0;
+	acpiRequest = 0;
 	SMSS();
 }
 
@@ -4091,7 +4154,6 @@ void arslogon(string_view authority, const string& username, string_view passwor
 				arsinit("shutdown");
 				return;
 			}
-			else {}
 		}
 		DWORD resCheck = LSASS("CheckPass", nullptr, username, p_in);
 		if (resCheck == USER_NOT_FOUND) {
@@ -4726,6 +4788,11 @@ void core(const string& cmd) {
 			arslogon("SecureAS_lockmenu", "", "");
 		}
 	}
+	if (cmd == "hotreload") {
+		if (!IsService() && GetSID() != "S-7-0-1") {
+			BarOSkrnl("reload");
+		}
+	}
 	cmdcalls++;
 	string firstWord = parts[0];
 	string rest;
@@ -4788,7 +4855,7 @@ void core(const string& cmd) {
 
 	if (IsGuest()) {
 		bool allowed = false;
-		vector<string> guestCmds = { "help", "game.bsodrunner", "alias", "lock", "license", "confeditor", "hibernate", "wait_mode", "echo",
+		vector<string> guestCmds = { "help", "game.bsodrunner", "nano", "alias", "lock", "license", "confeditor", "hibernate", "wait_mode", "echo",
 									 "lockmenu", "cls", "ver", "whoami", "old.calculator", "cat", "rm", "mkdir", "touch", "cd", "ls",
 									 "calc", "notepad", "reboot", "shutdown" };
 		for (const string& c : guestCmds) {
@@ -4814,7 +4881,7 @@ void core(const string& cmd) {
 
 	if (GetSID() == "S-7-0-18" && IsService() && IsSystem()) {
 		bool allowed = false;
-		vector<string> tiCmds = { "help", "mv", "wu", "update-check", "update-install", "old.calculator",
+		vector<string> tiCmds = { "help", "mv", "wu", "nano", "update-check", "update-install", "old.calculator",
 								  "text_to_sha256", "bcdboot", "license", "hibernate", "calc", "cp", "rm", "touch", "edit",
 								  "echo", "bcdedit", "mkdir", "ls", "cd", "cat", "ren",
 								  "reset", "reboot_to_recovery", "cls", "ver", "whoami",
@@ -4859,9 +4926,9 @@ void core(const string& cmd) {
 
 	if (safeMode && !IsSystem()) {
 		bool allowed = false;
-		vector<string> safeCmds = { "help", "lock", "wu", "update-check", "wait_mode", "alias", "license", "hibernate", "lockmenu", "mv", "cp",
-									"echo", "bcdboot", "bcdedit", "rm", "touch", "mkdir",
-									"ls", "cd", "cat", "ren", "backup", "backup-restore",
+		vector<string> safeCmds = { "help", "lock", "nano", "wu", "update-check", "wait_mode", "alias",
+									"echo", "bcdboot", "bcdedit", "rm", "touch", "mkdir", "license", "hibernate",
+									"ls", "cd", "cat", "ren", "backup", "backup-restore", "lockmenu", "mv", "cp",
 									"sysinfo", "reset", "reboot_to_recovery", "report",
 									"cls", "ver", "calc", "whoami", "events", "sfc", "restore-point",
 									"restore", "adduser", "deluser", "regedit", "reboot",
@@ -4905,7 +4972,7 @@ void core(const string& cmd) {
 
 	if (ex_c == "help" || ex_c == "?") {
 		cout << "Apps: Notepad, old.calculator, Calc, taskmgr, confeditor, license, edit, install, regedit, ArsStore, sysinfo, game.bsodrunner" << endl;
-		cout << "System: Help, Lock, wu, update-install, lockmenu, anonymous, auth, hibernate, sudo, cls, Shutdown, ver, whoami, alias, reboot, clean, events, restore-point, restore, echo, passwd, backup, backup-restore, ls, wait_mode, cd, cat, ren, mkdir, touch, cp, rebootemer or arslogon -emergency reboot, mv, autorun, as-interpreter" << endl;
+		cout << "System: Help, Lock, wu, update-install, lockmenu, hotreload, nano, anonymous, auth, hibernate, sudo, cls, Shutdown, ver, whoami, alias, reboot, clean, events, restore-point, restore, echo, passwd, backup, backup-restore, ls, wait_mode, cd, cat, ren, mkdir, touch, cp, rebootemer or arslogon -emergency reboot, mv, autorun, as-interpreter" << endl;
 		cout << "Admin: adduser, deluser, alert, sc, Guest, switchtosession0, godmode, text_to_sha256, report, reset, reboot_to_recovery, as-var, bsod, rm, netstat, ipconfig, tracert, nslookup, arp, route, bcdboot, bcdedit" << endl;
 	}
 	else if (ex_c == "cls") interfaceScreen();
@@ -5561,6 +5628,7 @@ void core(const string& cmd) {
 				if (u_in.empty()) return;
 				cout << endl;
 				clearScreen();
+				if (LSASS("CheckPassNoLog", nullptr, u_in, "") != USER_NOT_FOUND) arslogon("logoutRequest", "", "");
 				arslogon("specialauthorization", u_in, ":)");
 				interfaceScreen();
 				return;
@@ -5655,7 +5723,7 @@ void core(const string& cmd) {
 		cout << "Enter filename: ";
 		getline(cin, targetFile);
 		targetFile = trim(targetFile);
-		if (IsGuest() && (targetFile.find("..") != string::npos || targetFile.find(":") != string::npos)) {
+		if (isRestForGuest(targetFile)) {
 			cout << "'..' and ':' are forbidden for guests" << endl;
 			return;
 		}
@@ -5741,7 +5809,7 @@ void core(const string& cmd) {
 		cout << "Enter folder name: ";
 		getline(cin, folderName);
 		folderName = trim(folderName);
-		if (IsGuest() && (folderName.find("..") != string::npos || folderName.find(":") != string::npos)) {
+		if (isRestForGuest(folderName)) {
 			cout << "'..' and ':' are forbidden for guests" << endl;
 			return;
 		}
@@ -5795,6 +5863,123 @@ void core(const string& cmd) {
 		string cmd = "start \"\" \"" + reportPath + "\"";
 		system(cmd.c_str());
 	}
+	else if (ex_c == "nano") {
+		if (IsGuest() && CurrentPath.find(userHome) == string::npos) {
+			cout << "Guests aren't permitted to modify files in this folder" << endl;
+			return;
+		}
+		string filename, line, statusMsg;
+		cout << "File to open: ";
+		getline(cin, filename);
+		if (filename.empty()) return;
+
+		if (isRestForGuest(filename)) {
+			cout << "'..' and ':' are forbidden for guests" << endl;
+			return;
+		}
+
+		if (isProtectedPath(filename) && GetSID() != "S-7-0-18") {
+			PlaySoundA("SystemHand", NULL, SND_ALIAS | SND_ASYNC);
+			cout << "[ ERROR ] Access denied: 'Settings And System Files' is protected." << endl;
+			return;
+		}
+
+		vector<string> lines;
+		stringstream ss(readFile(filename));
+		while (getline(ss, line)) {
+			if (!line.empty() && line.back() == '\r') line.pop_back();
+			lines.push_back(line);
+		}
+		if (lines.empty()) lines.push_back("");
+
+		int cx = 0, cy = 0, rowOff = 0;
+		bool dirty = 0;
+		clearScreen();
+
+		while (true) {
+			CONSOLE_SCREEN_BUFFER_INFO csbi;
+			GetConsoleScreenBufferInfo(hOriginalBuffer, &csbi);
+			int cols = csbi.srWindow.Right - csbi.srWindow.Left + 1;
+			int textRows = (csbi.srWindow.Bottom - csbi.srWindow.Top + 1) - 4;
+
+			if (cy < rowOff) rowOff = cy;
+			if (cy >= rowOff + textRows) rowOff = cy - textRows + 1;
+
+			auto pad = [&](string s) { s.resize(cols, ' '); return s; };
+
+			CONSOLE_CURSOR_INFO curInfo = { 1, FALSE };
+			SetConsoleCursorInfo(hOriginalBuffer, &curInfo);
+			SetConsoleCursorPosition(hOriginalBuffer, { 0, 0 });
+
+			cout << pad("  [ ArsNano ]   File: " + filename + (dirty ? " [Modified]" : "")) << string(cols, '-');
+			for (int i = 0; i < textRows; i++)
+				cout << pad(i + rowOff < (int)lines.size() ? lines[i + rowOff] : "~");
+			cout << pad(statusMsg) << pad(" ^O Save  |  ^X Exit  |  Home/End  |  Arrows Move");
+
+			SetConsoleCursorPosition(hOriginalBuffer, { (SHORT)cx, (SHORT)(cy - rowOff + 2) });
+			curInfo.bVisible = TRUE;
+			SetConsoleCursorInfo(hOriginalBuffer, &curInfo);
+
+			statusMsg.clear();
+			int c = readKey();
+
+			if (c == 24) {
+				if (!dirty) break;
+				statusMsg = "Unsaved! Press Ctrl+X again to quit without saving.";
+				dirty = 0;
+			}
+			else if (c == 15) {
+				string out;
+				for (size_t i = 0; i < lines.size(); i++)
+					out += lines[i] + (i + 1 < lines.size() ? "\r\n" : "");
+				writeFile(filename, out);
+				dirty = 0;
+				statusMsg = "[ Saved " + to_string(lines.size()) + " lines ]";
+			}
+			else if (c == '\r') {
+				lines.insert(lines.begin() + cy + 1, lines[cy].substr(cx));
+				lines[cy].erase(cx);
+				cy++; cx = 0; dirty = 1;
+			}
+			else if (c == 8 && (cx > 0 || cy > 0)) {
+				if (cx > 0) lines[cy].erase(--cx, 1);
+				else {
+					cx = (int)lines[--cy].size();
+					lines[cy] += lines[cy + 1];
+					lines.erase(lines.begin() + cy + 1);
+				}
+				dirty = 1;
+			}
+			else if (c == DEL && (cx < (int)lines[cy].size() || cy + 1 < (int)lines.size())) {
+				if (cx < (int)lines[cy].size()) lines[cy].erase(cx, 1);
+				else {
+					lines[cy] += lines[cy + 1];
+					lines.erase(lines.begin() + cy + 1);
+				}
+				dirty = 1;
+			}
+			else if (c == '\t') { lines[cy].insert(cx, 4, ' '); cx += 4; dirty = 1; }
+			else if (c == HOME) cx = 0;
+			else if (c == END)  cx = (int)lines[cy].size();
+			else if (c == UP && cy > 0) cy--;
+			else if (c == DOWN && cy + 1 < (int)lines.size()) cy++;
+			else if (c == LEFT) {
+				if (cx > 0) cx--;
+				else if (cy > 0) cx = (int)lines[--cy].size();
+			}
+			else if (c == RIGHT) {
+				if (cx < (int)lines[cy].size()) cx++;
+				else if (cy + 1 < (int)lines.size()) { cy++; cx = 0; }
+			}
+			else if ((c >= 32 && c <= 126) || (c >= 128 && c <= 255)) {
+				lines[cy].insert(cx++, 1, (char)c);
+				dirty = 1;
+			}
+
+			if (cx > (int)lines[cy].size()) cx = (int)lines[cy].size();
+		}
+		clearScreen();
+	}
 	else if (ex_c == "touch") {
 		if (IsGuest() && CurrentPath.find(userHome) == string::npos) {
 			cout << "Guests aren't permitted to create folders within this folder" << endl;
@@ -5804,7 +5989,7 @@ void core(const string& cmd) {
 		cout << "Enter filename: ";
 		getline(cin, touchFile);
 		touchFile = trim(touchFile);
-		if (IsGuest() && (touchFile.find("..") != string::npos || touchFile.find(":") != string::npos)) {
+		if (isRestForGuest(touchFile)) {
 			cout << "'..' and ':' are forbidden for guests" << endl;
 			return;
 		}
@@ -5881,7 +6066,7 @@ void core(const string& cmd) {
 		cout << "File or directory to delete: ";
 		getline(cin, targetFile);
 		targetFile = trim(targetFile);
-		if (IsGuest() && (targetFile.find("..") != string::npos || targetFile.find(":") != string::npos)) {
+		if (isRestForGuest(targetFile)) {
 			cout << "'..' and ':' are forbidden for guests" << endl;
 			return;
 		}
@@ -7169,7 +7354,7 @@ int main(int argc, char* argv[]) {
 	ios_base::sync_with_stdio(false);
 
 	try {
-		string Title = getOSName() + " Beta 1";
+		string Title = getOSName() + " Beta 2";
 		SetConsoleTitleA(Title.c_str());
 
 		SetConsoleWidthOnly(120);

@@ -1,4 +1,4 @@
 #pragma once
 #include <string>
 
-const std::string CURRENT_BUILD = "515";
+const std::string CURRENT_BUILD = "534";
