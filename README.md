@@ -12,7 +12,7 @@ The system runs directly from any folder and automatically initializes itself on
 
 # [**DOWNLOAD LATEST STABLE**](https://github.com/Armsoup/ARSLANIUS_C-Plus_Plus/releases/latest)
 
-# [**DOWNLOAD TESTING BUILD**](https://github.com/Armsoup/ARSLANIUS_C-Plus_Plus/releases/tag/C++OS-534)
+# [**DOWNLOAD TESTING BUILD**](https://github.com/Armsoup/ARSLANIUS_C-Plus_Plus/releases/tag/C++OS-553)
 
 > **Starting with version ARSLANIUS 29 RC2, the compilation and building of .exe and .cpp files are performed in the "VisualStudio 2022 Community" environment.**
 
@@ -91,6 +91,8 @@ No service packs
 • ARSLANIUS Beta 1 - build 515
 
 • ARSLANIUS Beta 2 - build 534
+
+• ARSLANIUS Beta 3 - build 553
 
 * * *
 

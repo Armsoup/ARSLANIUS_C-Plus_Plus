@@ -200,6 +200,8 @@ string color_user;
 string defaultuserHome;
 string Terminationservice;
 string regKey = "SYSTEM_COLOR";
+string legalnoticecaption;
+string legalnoticetext;
 
 DWORD64 bootTimeout = BOOT_TIMEOUT_DEFAULT;
 DWORD64 logoutTimeout = 60;
@@ -225,6 +227,8 @@ bool EnableAnonymousLogin = 1;
 bool arslogonInitializated = 0;
 bool dontdisplaylastusername = 0;
 bool skip_execution = 0;
+bool AntiHack_Active = 0;
+bool allownanosyschange = 0;
 atomic<bool> isTrustedInsActive = 0;
 atomic<bool> isNetMonitorActive = 0;
 atomic<bool> isSysPulseActive = 0;
@@ -1456,10 +1460,9 @@ DWORD LSASS(string_view action, string* out, const string& user, string_view add
 	}
 	else if (action == "CheckSAM") {
 		if (!fileExists(SAMPath)) return ERROR_SAM;
-		string sam = readFile(SAMPath);
 		string cache;
 		LSASS("readSAM", &cache, "", "");
-		sam = trim(sam);
+		string sam = trim(sam_cache);
 		cache = trim(cache);
 		if (sam.empty()) return ERROR_SAM;
 		if (cache != sam) return ERROR_SAM;
@@ -2598,7 +2601,7 @@ void loadRegistry() {
 			else if (key == "ADMIN_COLOR") adminColor = value;
 			else if (key == "USER_COLOR") userColor = value;
 			else if (key == "REG_VERSION") REG_VERSION_FOUND = value;
-			else if (key == "HIDE_USERNAMES") {
+			else if (key == "arslogon!HIDE_USERNAMES") {
 				if (value == "false" || value == "0") {
 					dontdisplaylastusername = false;
 				}
@@ -2609,6 +2612,19 @@ void loadRegistry() {
 					dontdisplaylastusername = dontdisplaylastusername;
 				}
 			}
+			else if (key == "ALLOW_MOD_SYS_FILES") {
+				if (value == "false" || value == "0") {
+					allownanosyschange = false;
+				}
+				else if (value == "true" || value >= "1") {
+					allownanosyschange = true;
+				}
+				else {
+					allownanosyschange = allownanosyschange;
+				}
+			}
+			else if (key == "arslogon!legalcaption") legalnoticecaption = value;
+			else if (key == "arslogon!legaltext") legalnoticetext = value;
 			else if (key == "SETUP") {
 				if (value == "false" || value == "0") {
 					setup = false;
@@ -3232,7 +3248,7 @@ void bootMenu() {
 			setColor("1f");
 			cout << "======================================================================================================================" << endl;
 			cout << "                                                        " << getOSName() << endl;
-			cout << "                                                  Copyright © 2026 Armsoup" << endl;
+			cout << "                                                  Copyright (C) 2026 Armsoup" << endl;
 			cout << "======================================================================================================================" << endl;
 			cout << endl;
 			cout << "This program is FREE SOFTWARE under the GNU AGPL - 3.0 license." << endl;
@@ -3243,7 +3259,7 @@ void bootMenu() {
 			cout << " -Distribute it" << endl;
 			cout << endl;
 			cout << "You MUST:" << endl;
-			cout << " -Keep the original copyright notice(© Armsoup)" << endl;
+			cout << " -Keep the original copyright notice((C) Armsoup)" << endl;
 			cout << " -Disclose ALL source code(including your changes)" << endl;
 			cout << " -License your modified version under AGPL - 3.0 as well" << endl;
 			cout << endl;
@@ -3487,7 +3503,7 @@ void normalBoot() {
 			frame += "                                                  Loading " + getOSName() + "  \n\n";
 			frame += "         Build: " + currentBuild + "  \n";
 			frame += "         Kernel: BarOS " + VersionBarOSkrnl + "  \n";
-			frame += "         © Armsoup 2026  \n\n";
+			frame += "         (C) Armsoup 2026  \n\n";
 		}
 		else {
 			frame += "  \n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n";
@@ -3497,7 +3513,7 @@ void normalBoot() {
 		frame += "                                                     -------------  \n";
 		if (recoveryRequest) {
 			frame += "  \n";
-			frame += "                                                     © Armsoup 2026  \n";
+			frame += "                                                     (C) Armsoup 2026  \n";
 		}
 
 		if (isRepair) {
@@ -3854,39 +3870,82 @@ void ResumeRing3() {
 		interfaceScreen();
 	}
 	if (currentUser == "BarOS AUTHORITY\\SYSTEM") currentUser = "SYSTEM";
-	setColor("5b");
-	while (true) {
+	if (!trim(legalnoticecaption).empty() && !trim(legalnoticetext).empty()) {
 		clearScreen();
-		p_in.clear();
-		if (LSASS("CheckPassNoLog", nullptr, currentUser, "") == SUCCESS_CHECK_PASSWORD) {
-			arslogon("authorization", currentUser, "");
-			break;
-		}
-		cout << "Enter password for " << currentUser << ": ";
-		// Hide password input
-		char ch;
-		while ((ch = _getch()) != '\r') {
-			if (ch == '\b') {
-				if (!p_in.empty()) {
-					p_in.pop_back();
-					cout << "\b \b";
-				}
-			}
-			else {
-				p_in += ch;
-				cout << '*';
+		cout << "\n\n\n\n\n\n\n\n\n\n";
+
+		for (string s : { legalnoticecaption, legalnoticetext }) {
+			for (size_t i = 0, p, len; i < s.size(); i = p + 1) {
+				for (p = i, len = 0; p < s.size() && len < 90; ++p)
+					if ((s[p] & 0xC0) != 0x80) ++len;
+
+				size_t sp = s.rfind(' ', p);
+				if (p < s.size() && sp != string::npos && sp > i) p = sp;
+				cout << string(19, ' ') << s.substr(i, p - i) << endl;
 			}
 		}
 		cout << endl;
-		requestFromResume = 1;
-		arslogon("authorization", currentUser, p_in);
-		if (!requestFromResume) break;
+		pause();
+	}
+	setColor("5b");
+	bool exitLogon = 0;
+	while (!exitLogon) {
+		while (true) {
+			clearScreen();
+			p_in.clear();
+			SuccessAuth = 0;
+			if (LSASS("CheckPassNoLog", nullptr, currentUser, "") == SUCCESS_CHECK_PASSWORD) {
+				arslogon("authorization", currentUser, "");
+				if (SuccessAuth) exitLogon = 1;
+				else arsinit("shutdown");
+				break;
+			}
+			cout << "Enter password for " << currentUser << ": ";
+			// Hide password input
+			char ch;
+			while ((ch = _getch()) != '\r') {
+				if (ch == '\b') {
+					if (!p_in.empty()) {
+						p_in.pop_back();
+						cout << "\b \b";
+					}
+				}
+				else {
+					p_in += ch;
+					cout << '*';
+				}
+			}
+			cout << endl;
+			requestFromResume = 1;
+			arslogon("authorization", currentUser, p_in);
+			if (!requestFromResume) {
+				if (SuccessAuth) exitLogon = 1;
+			}
+			break;
+		}
 	}
 	return;
 }
 
 void logonScreen() {
 	string u_in, p_in;
+	if (!trim(legalnoticecaption).empty() && !trim(legalnoticetext).empty()) {
+		clearScreen();
+		cout << "\n\n\n\n\n\n\n\n\n\n";
+
+		for (string s : { legalnoticecaption, legalnoticetext }) {
+			for (size_t i = 0, p, len; i < s.size(); i = p + 1) {
+				for (p = i, len = 0; p < s.size() && len < 90; ++p)
+					if ((s[p] & 0xC0) != 0x80) ++len;
+
+				size_t sp = s.rfind(' ', p);
+				if (p < s.size() && sp != string::npos && sp > i) p = sp;
+				cout << string(19, ' ') << s.substr(i, p - i) << endl;
+			}
+		}
+		cout << endl;
+		pause();
+	}
 	while (true) {
 		currentUser = "BarOS AUTHORITY\\LogonAuthorityUser";
 		if (!dirExists(HomeDefault)) {
@@ -4063,11 +4122,13 @@ void logonScreen() {
 					bsod("9");
 					return;
 				}
+				SuccessAuth = 0;
 
 				if (LSASS("CheckPassNoLog", nullptr, u_in, "") == SUCCESS_CHECK_PASSWORD) {
 					p_in = "";
 					arslogon("authorization", u_in, p_in);
-					return;
+					if (SuccessAuth) return;
+					break;
 				}
 
 				cout << "Password for " << u_in << ": ";
@@ -4173,6 +4234,7 @@ void arslogon(string_view authority, const string& username, string_view passwor
 
 		if (resCheck == SUCCESS_CHECK_PASSWORD) {
 			// Success
+			SuccessAuth = 0;
 			auto trigerrtok = [&]() {
 				cout << "Critical error while creating a token! Login isn't possible." << endl;
 				writeLog("arslogon: The token wasn't created; further login isn't possible.", "AUDIT");
@@ -4218,7 +4280,7 @@ void arslogon(string_view authority, const string& username, string_view passwor
 				pause();
 				return;
 			}
-			if (lockdown) {
+			if (lockdown && GetSID() != "S-7-0-9") {
 				cout << "[ ERROR ] Login denied by registry policy" << endl;
 				pause();
 				return;
@@ -4813,10 +4875,11 @@ void core(const string& cmd) {
 		return;
 	}
 
+	string aliases;
 	if (!safeMode) {
 		string aliasFile = userHome + "\\USER_DATA\\aliases.cfg";
 		if (fileExists(aliasFile)) {
-			string aliases = readFile(aliasFile);
+			aliases = readFile(aliasFile);
 			istringstream iss(aliases);
 			string line;
 			while (getline(iss, line)) {
@@ -4971,9 +5034,46 @@ void core(const string& cmd) {
 	}
 
 	if (ex_c == "help" || ex_c == "?") {
-		cout << "Apps: Notepad, old.calculator, Calc, taskmgr, confeditor, license, edit, install, regedit, ArsStore, sysinfo, game.bsodrunner" << endl;
-		cout << "System: Help, Lock, wu, update-install, lockmenu, hotreload, nano, anonymous, auth, hibernate, sudo, cls, Shutdown, ver, whoami, alias, reboot, clean, events, restore-point, restore, echo, passwd, backup, backup-restore, ls, wait_mode, cd, cat, ren, mkdir, touch, cp, rebootemer or arslogon -emergency reboot, mv, autorun, as-interpreter" << endl;
-		cout << "Admin: adduser, deluser, alert, sc, Guest, switchtosession0, godmode, text_to_sha256, report, reset, reboot_to_recovery, as-var, bsod, rm, netstat, ipconfig, tracert, nslookup, arp, route, bcdboot, bcdedit" << endl;
+		cout << "Built-in commands:" << endl;
+		cout << " Apps: Notepad, old.calculator, Calc, taskmgr, confeditor, license, edit, install, regedit, ArsStore, sysinfo, game.bsodrunner\n" << endl;
+		cout << " System: Help, Lock, wu, update-install, lockmenu, hotreload, nano, anonymous, auth, hibernate, sudo, cls, Shutdown, ver, whoami, alias, reboot, clean, events, restore-point, restore, echo, passwd, backup, backup-restore, ls, wait_mode, cd, cat, ren, mkdir, touch, cp, rebootemer or arslogon -emergency reboot, mv, autorun, as-interpreter\n" << endl;
+		cout << " Admin: adduser, deluser, alert, sc, Guest, switchtosession0, godmode, text_to_sha256, report, reset, reboot_to_recovery, as-var, bsod, rm, netstat, ipconfig, tracert, nslookup, arp, route, bcdboot, bcdedit\n" << endl;
+		if (!driverCommands.empty()) {
+			cout << "Driver commands:\n ";
+			bool first = 1;
+			for (const auto& pair : driverCommands) {
+				if (!first) {
+					cout << ", ";
+				}
+				cout << pair.first;
+				first = 0;
+			}
+			cout << endl;
+		}
+		if (!trim(aliases).empty()) {
+			cout << "Your aliases:\n ";
+			istringstream iss(aliases);
+			string line;
+			bool first = 1;
+
+			while (getline(iss, line)) {
+				line = trim(line);
+				if (line.empty()) continue;
+
+				size_t pos = line.find('=');
+				if (pos != string::npos) {
+					string key = trim(line.substr(0, pos));
+					if (!key.empty()) {
+						if (!first) {
+							cout << ", ";
+						}
+						cout << key;
+						first = 0;
+					}
+				}
+			}
+			cout << endl;
+		}
 	}
 	else if (ex_c == "cls") interfaceScreen();
 	else if (ex_c == "ver") cout << getOSName() << " [Build " << currentBuild << "]" << endl;
@@ -5160,7 +5260,7 @@ void core(const string& cmd) {
 	else if (ex_c == "license") {
 		cout << "======================================================================================================================" << endl;
 		cout << "                                                        " << getOSName() << endl;
-		cout << "                                                  Copyright © 2026 Armsoup" << endl;
+		cout << "                                                  Copyright (C) 2026 Armsoup" << endl;
 		cout << "======================================================================================================================" << endl;
 		cout << endl;
 		cout << "This program is FREE SOFTWARE under the GNU AGPL - 3.0 license." << endl;
@@ -5171,7 +5271,7 @@ void core(const string& cmd) {
 		cout << " -Distribute it" << endl;
 		cout << endl;
 		cout << "You MUST:" << endl;
-		cout << " -Keep the original copyright notice(© Armsoup)" << endl;
+		cout << " -Keep the original copyright notice((C) Armsoup)" << endl;
 		cout << " -Disclose ALL source code(including your changes)" << endl;
 		cout << " -License your modified version under AGPL - 3.0 as well" << endl;
 		cout << endl;
@@ -5879,9 +5979,12 @@ void core(const string& cmd) {
 		}
 
 		if (isProtectedPath(filename) && GetSID() != "S-7-0-18") {
-			PlaySoundA("SystemHand", NULL, SND_ALIAS | SND_ASYNC);
-			cout << "[ ERROR ] Access denied: 'Settings And System Files' is protected." << endl;
-			return;
+			if (allownanosyschange && (IsAdmin() || IsSystem())) {}
+			else {
+				PlaySoundA("SystemHand", NULL, SND_ALIAS | SND_ASYNC);
+				cout << "[ ERROR ] Access denied: 'Settings And System Files' is protected." << endl;
+				return;
+			}
 		}
 
 		vector<string> lines;
@@ -6834,6 +6937,8 @@ DWORD WINAPI AntiHack_Thread(LPVOID) {
 }
 
 void AntiHack_Init() {
+	if (AntiHack_Active) { g_AntiHackRunning = 0; g_antiHackAlive = 1; Sleep(650); g_AntiHackRunning = 1; }
+	AntiHack_Active = 1;
 	g_hAntiHackThread = CreateThread(NULL, 0, AntiHack_Thread, NULL, 0, NULL);
 }
 
@@ -6863,7 +6968,7 @@ void BarOSkrnl(string_view Kernel_mode) {
 						}
 						case 'n': {
 							clearScreen();
-							cout << "Maybe you want to download VxKex NEXT? (only for Windows 7)" << endl;
+							cout << "Maybe you want to download VxKex NEXT? (supports Windows 7, 8, and 8.1)" << endl;
 							cout << "Y/N: ";
 							choice = _getch();
 							choice = tolower(choice);
@@ -6889,6 +6994,11 @@ void BarOSkrnl(string_view Kernel_mode) {
 		string_view exePath(buffer);
 		size_t lastSlash = exePath.find_last_of("\\/");
 		rootPath = exePath.substr(0, lastSlash);
+		if ((rootPath.length() == 2 || (rootPath.length() == 3 && rootPath[2] == '\\')) && isalpha(static_cast<unsigned char>(rootPath[0])) && rootPath[1] == ':') {
+			rootPath = rootPath.substr(0, 2) + "\\ARSLANIUS";
+			if (dirExists(rootPath)) rootPath = rootPath.substr(0, 2) + "\\ARSLANIUS_" + currentBuild;
+			fs::create_directories(rootPath);
+		}
 
 		configRoot = rootPath + "\\Settings And System Files";
 		SAMPath = configRoot + "\\SAM";
@@ -7307,7 +7417,7 @@ void BarOSkrnl(string_view Kernel_mode) {
 			frame += "                                                  Resuming " + getOSName() + "...  \n\n";
 			frame += "         Build: " + currentBuild + "  \n";
 			frame += "         Kernel: BarOS " + VersionBarOSkrnl + "  \n";
-			frame += "         © Armsoup 2026  \n\n";
+			frame += "         (C) Armsoup 2026  \n\n";
 			frame += "                                                     _____________  \n";
 			frame += "                                                    " + resumeFrames[i] + "  \n";
 			frame += "                                                     -------------  \n";
@@ -7354,12 +7464,12 @@ int main(int argc, char* argv[]) {
 	ios_base::sync_with_stdio(false);
 
 	try {
-		string Title = getOSName() + " Beta 2";
+		string Title = getOSName() + " Beta 3";
 		SetConsoleTitleA(Title.c_str());
 
 		SetConsoleWidthOnly(120);
-		SetConsoleCP(1251);
-		SetConsoleOutputCP(1251);
+		SetConsoleCP(CP_UTF8);
+		SetConsoleOutputCP(CP_UTF8);
 		thread(garbage_collector).detach();
 		BarOSkrnl("initPath");
 		for (int i = 1; i < argc; ++i) {
